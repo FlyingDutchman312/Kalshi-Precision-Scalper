@@ -1,0 +1,27 @@
+name: Precision Scalper V1.5 Regression
+on:
+  push:
+    branches: [main, 'research/v1.5-strategy-qualification']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        root: [precision-scalper, precision-scalper/precision-scalper]
+    defaults:
+      run:
+        working-directory: ${{ matrix.root }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax checks
+        run: find . -maxdepth 1 -name '*.js' -exec node --check {} \;
+      - name: Offline regression
+        run: npm test
