@@ -150,7 +150,7 @@ function buildReport(rows, official, now, incomplete) {
   return { researchOnly: true, holdoutAt, rules, fees, groups, incomplete, at: new Date(now).toISOString() };
 }
 
-function createQualification({ db, get, table, now = Date.now }) {
+function createQualification({ db, get, table, durable, now = Date.now }) {
   let busy = false, report = null, failure = 'Awaiting first report';
   const official = new Map(), attempted = new Map();
 
@@ -186,11 +186,17 @@ function createQualification({ db, get, table, now = Date.now }) {
         sides.includes(row.result)).map(row => row.ticker));
       for (const ticker of official.keys()) if (!candidates.has(ticker)) official.delete(ticker);
       for (const ticker of attempted.keys()) if (!candidates.has(ticker)) attempted.delete(ticker);
+      if(durable){
+        const expected=new Map();
+        for(const t of candidates){const closes=new Set(rows.filter(r=>r.ticker===t).map(r=>Date.parse(r.close_at)));if(closes.size!==1){incomplete=true;continue;}expected.set(t,[...closes][0]);}
+        const restored=await durable.restore(expected,asOf);official.clear();for(const [t,e] of restored)official.set(t,e);
+      }
       const queue = [...candidates].filter(ticker => !official.has(ticker))
         .sort((a, b) => (attempted.get(a) || 0) - (attempted.get(b) || 0) || b.localeCompare(a));
-      for (const ticker of queue.slice(0, 20)) {
+      for (const ticker of queue.slice(0, durable ? 4 : 20)) {
         attempted.set(ticker, now());
         try {
+          if(durable){const matching=rows.filter(r=>r.ticker===ticker);const closes=new Set(matching.map(r=>Date.parse(r.close_at)));if(closes.size!==1)continue;const close=[...closes][0];const e=await durable.verify(ticker,close);if(e)official.set(ticker,{result:e.result,close});continue;}
           const path = '/markets/' + encodeURIComponent(ticker);
           const { market } = await get(path).catch(error => {
             if (error.httpStatus !== 404) throw error;

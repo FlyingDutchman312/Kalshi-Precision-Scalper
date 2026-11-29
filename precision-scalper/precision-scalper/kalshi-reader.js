@@ -28,7 +28,7 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
           nextRequestAt=now()+intervalMs;counters.requests++;
           const response=await fetchImpl(base+job.path,{
             headers:{Accept:'application/json','User-Agent':'PrecisionScalperResearch/1.4.1'},
-            signal:AbortSignal.timeout(8000)});
+            redirect:'error', signal:AbortSignal.timeout(8000)});
           if(response.status===429) {
             counters.rateLimited++;strikes++;
             // Kalshi normally omits Retry-After. Respect it if a proxy supplies it.
@@ -37,7 +37,7 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
               Number(retry)*1000:Math.max(0,Date.parse(retry)-now())||0;
             const reset=Number(response.headers?.get('x-ratelimit-reset'))*1000;
             const exponential=Math.min(backoffMaxMs,backoffBaseMs*2**Math.min(strikes-1,10));
-            blockedUntil=now()+Math.max(exponential+random()*1000,retryMs,Number.isFinite(reset)?reset:0);
+            blockedUntil=now()+Math.max(exponential+random()*1000,retryMs,Number.isFinite(reset)?(reset>=1e12?Math.max(0,reset-now()):Math.max(0,reset)):0);
             lastRateLimitAt=new Date(now()).toISOString();
             throw limited();
           }
@@ -56,11 +56,11 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
       }
     } finally {running=false;}
   }
-  function get(path) {
+  function get(path, {independent=false}={}) {
     if(typeof path!=='string'||(!/^\/markets(?:\?|\/)[A-Za-z0-9%_=&,.-]+$/.test(path) && !/^\/historical\/markets\/KX[A-Z0-9-]+$/.test(path)))
       return Promise.reject(Error('Only public market GET paths are allowed'));
     for(const [key,value] of cache)if(value.expires<=now())cache.delete(key);
-    const hit=cache.get(path);
+    const hit=independent?null:cache.get(path);
     if(hit){counters.cacheHits++;return Promise.resolve(hit.data);}
     if(pending.has(path)){counters.coalesced++;return pending.get(path);}
     if(now()<blockedUntil){counters.deferred++;return Promise.reject(limited());}

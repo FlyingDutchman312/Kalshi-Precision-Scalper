@@ -1,7 +1,7 @@
 name: Precision Scalper V1.5 Regression
 on:
   push:
-    branches: [main, 'research/v1.5-strategy-qualification']
+    branches: [main, 'research/v1.5-strategy-qualification', 'research/v1.6-durable-settlement']
   pull_request:
     branches: [main]
   workflow_dispatch:
