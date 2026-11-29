@@ -1,8 +1,8 @@
 const zlib=require('node:zlib');const http=require('node:http'),fs=require('node:fs'),path=require('node:path');const {symbols,evaluate}=require('./core');
 const {estimate,checkpoint}=require('./probability');const {readSpot}=require('./proxy');const samples={};
 const kalshiReader=require('./kalshi-reader').createKalshiReader();const url=(process.env.SUPABASE_URL||'').replace(/\/$/,'');const key=process.env.SUPABASE_SERVICE_ROLE_KEY||'';const configured=!!(url&&key);const policy={min:Number(process.env.MIN_PRICE_CENTS||90)/100,max:Number(process.env.MAX_PRICE_CENTS||96)/100,window:Number(process.env.WINDOW_SECONDS||180),minimum:15,spread:Number(process.env.MAX_SPREAD_CENTS||2)/100};if(!Object.values(policy).every(Number.isFinite)||policy.min<.5||policy.max>=1||policy.min>policy.max||policy.window>180||policy.window<15||policy.spread<0)throw Error('Invalid scanner configuration');
-const state={version:'1.5.0',bandwidthMode:'low-v1',reportRefreshSeconds:300,settlementRefreshSeconds:300,economics:null,economicsError:null,probability:{},probabilityJournal:[],probabilityError:null,researchOnly:true,ordersEnabled:false,configured,policy,markets:{},lastPoll:null,storageError:null,settlementError:null,journal:[]};
-const get=p=>kalshiReader.get(p);
+const state={version:'1.6.2',bandwidthMode:'low-v1',reportRefreshSeconds:300,settlementRefreshSeconds:300,economics:null,economicsError:null,probability:{},probabilityJournal:[],probabilityError:null,researchOnly:true,ordersEnabled:false,configured,policy,markets:{},lastPoll:null,storageError:null,settlementError:null,journal:[]};
+const get=(p,opts)=>kalshiReader.get(p,opts);
 const saved=new Map();const pendingWrites=new Set();async function insertOnce(p,body,table='precision_scalper_observations'){const rows=Array.isArray(body)?body:[body];const now=Date.now();for(const [k,expiry] of saved)if(expiry<now)saved.delete(k);const keys=r=>JSON.stringify([table,r.ticker,r.checkpoint??null,r.strategy??null]);const fresh=rows.filter(r=>!saved.has(keys(r))&&!pendingWrites.has(keys(r)));if(!fresh.length)return;for(const r of fresh)pendingWrites.add(keys(r));try{await db(p,'POST',Array.isArray(body)?fresh:fresh[0],table);for(const r of fresh)saved.set(keys(r),Math.max(now,Date.parse(r.close_at)||now)+3600000);}finally{for(const r of fresh)pendingWrites.delete(keys(r));}}
 async function db(p,method='GET',body,table='precision_scalper_observations'){const r=await fetch(url+'/rest/v1/'+table+p,{method,headers:{apikey:key,Authorization:'Bearer '+key,'Content-Type':'application/json',Prefer:'resolution=ignore-duplicates,return=minimal'},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(8000)});if(!r.ok)throw Error(`Database HTTP ${r.status}`);return method==='GET'?r.json():null;}
 let busy=false,settling=false;async function poll(){if(busy)return;busy=true;try{await Promise.all(symbols.map(async symbol=>{try{const series='KX'+symbol+'15M';const data=await get('/markets?status=open&limit=100&series_ticker='+series);const now=Date.now();const m=(data.markets||[]).filter(m=>Date.parse(m.open_time)<=now&&Date.parse(m.close_time)>now).sort((a,b)=>Date.parse(a.close_time)-Date.parse(b.close_time))[0];if(!m){state.markets[symbol]={status:'NO OPEN MARKET',at:new Date().toISOString()};return;}const q=evaluate(m,now,policy);state.markets[symbol]={...q,ticker:m.ticker,close:m.close_time,at:new Date(now).toISOString(),target:m.floor_strike??null};if(q.candidate&&configured){try{await insertOnce('?on_conflict=ticker',{ticker:m.ticker,symbol,side:q.candidate.side,ask:q.candidate.ask,bid:q.candidate.bid,seconds_left:q.seconds,observed_at:new Date(now).toISOString(),close_at:m.close_time});}catch(e){state.storageError=e.message;}}}catch(e){state.markets[symbol]={status:'ERROR',error:e.message,at:new Date().toISOString()};}}));state.lastPoll=new Date().toISOString();}finally{busy=false;}}
@@ -26,8 +26,8 @@ strategyPoll();strategyRefresh();setInterval(strategyPoll,5000);setInterval(stra
 
 
 // One settlement worker replaces three independent market-detail request loops.
-const settlementRefresher=require('./settlements').createSettlementRefresher({
-  db,get,tables:['precision_scalper_observations',modelTable,strategyTable]});
+const durable=require('./durable-settlement').createDurable({db,get});
+const settlementRefresher=durable;
 async function refreshSettlements(){
   if(!configured)return;
   const result=await settlementRefresher.refresh();
@@ -38,7 +38,7 @@ async function refreshSettlements(){
 }
 refreshSettlements();setInterval(refreshSettlements,300000);
 
-const qualification = require('./qualification').createQualification({ db, get, table: strategyTable });
+const qualification = require('./qualification').createQualification({ db, get, table: strategyTable, durable });
 function handleQualification(route, res) {
   if (route === '/api/qualification') {
     const status = configured ? qualification.status() :
