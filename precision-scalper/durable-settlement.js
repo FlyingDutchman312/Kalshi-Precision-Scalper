@@ -5,12 +5,14 @@ const allowed=['precision_scalper_observations','precision_scalper_probability_v
 const tickerOK=t=>typeof t==='string'&&/^KX(?:BTC|ETH|SOL|XRP|BNB|DOGE)15M-[A-Z0-9-]+$/.test(t);
 const sides=['yes','no'];
 const iso=t=>new Date(t).toISOString();
-function validate(m,t,close,now){
- if(!tickerOK(t)||m?.ticker!==t||m.status!=='finalized'||!sides.includes(m.result)||!Number.isFinite(close)||Date.parse(m.close_time)!==close||!Number.isFinite(Date.parse(m.settlement_ts))||Date.parse(m.settlement_ts)<close||Date.parse(m.settlement_ts)>now)return null;
- return {ticker:t,close_at:iso(close),result:m.result,official_settlement_at:iso(Date.parse(m.settlement_ts)),checked_at:iso(now),source_url:'https://external-api.kalshi.com/trade-api/v2/markets/'+t};
+const BASE='https://external-api.kalshi.com/trade-api/v2';
+function validSource(url,t){return url===BASE+'/markets/'+t||url===BASE+'/historical/markets/'+t;}
+function validate(m,t,close,now,source=BASE+'/markets/'+t){
+ if(!tickerOK(t)||!validSource(source,t)||m?.ticker!==t||m.status!=='finalized'||!sides.includes(m.result)||!Number.isFinite(close)||Date.parse(m.close_time)!==close||!Number.isFinite(Date.parse(m.settlement_ts))||Date.parse(m.settlement_ts)<close||Date.parse(m.settlement_ts)>now)return null;
+ return {ticker:t,close_at:iso(close),result:m.result,official_settlement_at:iso(Date.parse(m.settlement_ts)),checked_at:iso(now),source_url:source};
 }
 function validStored(e,t,close,now){
- return e&&tickerOK(t)&&e.ticker===t&&Date.parse(e.close_at)===close&&sides.includes(e.result)&&Date.parse(e.official_settlement_at)>=close&&Date.parse(e.checked_at)>=Date.parse(e.official_settlement_at)&&Date.parse(e.checked_at)<=now&&e.source_url==='https://external-api.kalshi.com/trade-api/v2/markets/'+t;
+ return e&&tickerOK(t)&&e.ticker===t&&Date.parse(e.close_at)===close&&sides.includes(e.result)&&Date.parse(e.official_settlement_at)>=close&&Date.parse(e.checked_at)>=Date.parse(e.official_settlement_at)&&Date.parse(e.checked_at)<=now&&validSource(e.source_url,t);
 }
 function createDurable({db,get,now=Date.now,maxMarkets=8}){
  let busy=false,turn=0;const attempted=new Map(), verifying=new Map();
@@ -29,12 +31,27 @@ function createDurable({db,get,now=Date.now,maxMarkets=8}){
    if(stored){if(!validStored(stored,t,close,now()))throw Error('Evidence conflict');return stored;}
    // Independent read, bypass finalized cache but still use shared queue/backoff.
    const path='/markets/'+encodeURIComponent(t);
-   const payload=await get(path,{independent:true}).catch(err=>{if(err.httpStatus!==404)throw err;return get('/historical'+path,{independent:true});});
-   const e=validate(payload?.market,t,close,now());if(!e)return null;
+   let used=path;
+   const payload=await get(path,{independent:true}).catch(err=>{if(err.httpStatus!==404)throw err;used='/historical'+path;return get(used,{independent:true});});
+   const e=validate(payload?.market,t,close,now(),BASE+used);if(!e)return null;
    await db('?on_conflict=ticker','POST',e,TABLE);
    stored=await lookup(t);
    if(!validStored(stored,t,close,now())||stored.result!==e.result)throw Error('Evidence conflict');
    return stored;
+ }
+ async function restore(expected,asOf=now()){
+   const out=new Map(),keys=[...expected.keys()];
+   if(keys.length>50000||keys.some(t=>!tickerOK(t)))throw Error('Evidence restore scope invalid');
+   for(let i=0;i<keys.length;i+=100){
+     const chunk=keys.slice(i,i+100),requested=new Set(chunk);
+     const rows=await db('?ticker=in.('+chunk.map(encodeURIComponent).join(',')+')&limit=100','GET',null,TABLE);
+     if(!Array.isArray(rows)||rows.length>chunk.length)throw Error('Evidence restore response invalid');
+     for(const e of rows){
+       if(!requested.has(e.ticker)||out.has(e.ticker)||!validStored(e,e.ticker,expected.get(e.ticker),asOf))throw Error('Evidence restore conflict');
+       out.set(e.ticker,{result:e.result,close:expected.get(e.ticker)});
+     }
+   }
+   return out;
  }
  async function refresh(){
    if(busy)return;busy=true;const asOf=now(), candidates=new Map(), errors=[];
@@ -68,6 +85,13 @@ function createDurable({db,get,now=Date.now,maxMarkets=8}){
            if(!Array.isArray(existing)||existing.length>=100||existing.some(r=>Date.parse(r.close_at)!==x.c||!(Date.parse(r.observed_at)<x.c)||(r.result!==null&&r.result!==e.result)||(r.result===null&&r.settled_at!=null)))throw Error('Local settlement conflict');
          }
          for(const table of allowed)await db('?ticker=eq.'+encodeURIComponent(x.t)+'&close_at=eq.'+encodeURIComponent(iso(x.c))+'&result=is.null&settled_at=is.null&observed_at=lt.'+encodeURIComponent(iso(x.c)),'PATCH',{result:e.result,settled_at:iso(now())},table);
+         let total=0;
+         for(const table of allowed){
+           const written=await db('?select=close_at,result,observed_at,settled_at&ticker=eq.'+encodeURIComponent(x.t)+'&limit=100','GET',null,table);
+           if(!Array.isArray(written)||written.length>=100||written.some(r=>Date.parse(r.close_at)!==x.c||!(Date.parse(r.observed_at)<x.c)||r.result!==e.result||!(Date.parse(r.settled_at)>=x.c&&Date.parse(r.settled_at)<=now())))throw Error('Settlement post-write verification failed');
+           total+=written.length;
+         }
+         if(!total)throw Error('Settlement post-write verification empty');
          settled++;
        }catch(err){errors.push(err.message);if(/conflict/i.test(err.message))conflicts++;if(err.code==='KALSHI_RATE_LIMIT')break;}
      }
@@ -75,6 +99,6 @@ function createDurable({db,get,now=Date.now,maxMarkets=8}){
    finally{busy=false;state={researchOnly:true,ordersEnabled:false,promotionEnabled:false,checked,settled,conflicts,recent,historical,error:[...new Set(errors)].join('; ')||null,lastCompletedAt:iso(now())};}
    return state;
  }
- return {refresh,status:()=>({...state,busy}),verify,lookup};
+ return {refresh,status:()=>({...state,busy}),verify,lookup,restore};
 }
 module.exports={createDurable,validate,validStored,TABLE};

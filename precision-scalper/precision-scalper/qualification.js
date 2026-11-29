@@ -186,6 +186,11 @@ function createQualification({ db, get, table, durable, now = Date.now }) {
         sides.includes(row.result)).map(row => row.ticker));
       for (const ticker of official.keys()) if (!candidates.has(ticker)) official.delete(ticker);
       for (const ticker of attempted.keys()) if (!candidates.has(ticker)) attempted.delete(ticker);
+      if(durable){
+        const expected=new Map();
+        for(const t of candidates){const closes=new Set(rows.filter(r=>r.ticker===t).map(r=>Date.parse(r.close_at)));if(closes.size!==1){incomplete=true;continue;}expected.set(t,[...closes][0]);}
+        const restored=await durable.restore(expected,asOf);official.clear();for(const [t,e] of restored)official.set(t,e);
+      }
       const queue = [...candidates].filter(ticker => !official.has(ticker))
         .sort((a, b) => (attempted.get(a) || 0) - (attempted.get(b) || 0) || b.localeCompare(a));
       for (const ticker of queue.slice(0, durable ? 4 : 20)) {
