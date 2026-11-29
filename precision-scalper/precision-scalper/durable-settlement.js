@@ -13,7 +13,7 @@ function validStored(e,t,close,now){
  return e&&tickerOK(t)&&e.ticker===t&&Date.parse(e.close_at)===close&&sides.includes(e.result)&&Date.parse(e.official_settlement_at)>=close&&Date.parse(e.checked_at)>=Date.parse(e.official_settlement_at)&&Date.parse(e.checked_at)<=now&&e.source_url==='https://external-api.kalshi.com/trade-api/v2/markets/'+t;
 }
 function createDurable({db,get,now=Date.now,maxMarkets=8}){
- let busy=false,turn=0;const attempted=new Map();
+ let busy=false,turn=0;const attempted=new Map(), verifying=new Map();
  let state={researchOnly:true,ordersEnabled:false,promotionEnabled:false,checked:0,settled:0,conflicts:0,error:null};
  async function lookup(t){
    const rows=await db('?ticker=eq.'+encodeURIComponent(t)+'&limit=2','GET',null,TABLE);
@@ -21,11 +21,15 @@ function createDurable({db,get,now=Date.now,maxMarkets=8}){
    return rows[0]||null;
  }
  async function verify(t,close){
+   const existing=verifying.get(t);if(existing){if(existing.close!==close)throw Error('Evidence conflict');return existing.promise;}
+   const promise=verifyOnce(t,close);verifying.set(t,{close,promise});try{return await promise;}finally{verifying.delete(t);}
+ }
+ async function verifyOnce(t,close){
    let stored=await lookup(t);
    if(stored){if(!validStored(stored,t,close,now()))throw Error('Evidence conflict');return stored;}
    // Independent read, bypass finalized cache but still use shared queue/backoff.
    const path='/markets/'+encodeURIComponent(t);
-   const payload=await get(path,{independent:true});
+   const payload=await get(path,{independent:true}).catch(err=>{if(err.httpStatus!==404)throw err;return get('/historical'+path,{independent:true});});
    const e=validate(payload?.market,t,close,now());if(!e)return null;
    await db('?on_conflict=ticker','POST',e,TABLE);
    stored=await lookup(t);
@@ -60,8 +64,8 @@ function createDurable({db,get,now=Date.now,maxMarkets=8}){
          const e=await verify(x.t,x.c);if(!e)continue;
          // Check all existing rows before filling any, including already labeled rows.
          for(const table of allowed){
-           const existing=await db('?select=close_at,result,observed_at& ticker=eq.'.replace(' ','')+encodeURIComponent(x.t)+'&limit=100','GET',null,table);
-           if(!Array.isArray(existing)||existing.length>=100||existing.some(r=>Date.parse(r.close_at)!==x.c||!(Date.parse(r.observed_at)<x.c)||(r.result!==null&&r.result!==e.result)))throw Error('Local settlement conflict');
+           const existing=await db('?select=close_at,result,observed_at,settled_at&ticker=eq.'+encodeURIComponent(x.t)+'&limit=100','GET',null,table);
+           if(!Array.isArray(existing)||existing.length>=100||existing.some(r=>Date.parse(r.close_at)!==x.c||!(Date.parse(r.observed_at)<x.c)||(r.result!==null&&r.result!==e.result)||(r.result===null&&r.settled_at!=null)))throw Error('Local settlement conflict');
          }
          for(const table of allowed)await db('?ticker=eq.'+encodeURIComponent(x.t)+'&close_at=eq.'+encodeURIComponent(iso(x.c))+'&result=is.null&settled_at=is.null&observed_at=lt.'+encodeURIComponent(iso(x.c)),'PATCH',{result:e.result,settled_at:iso(now())},table);
          settled++;

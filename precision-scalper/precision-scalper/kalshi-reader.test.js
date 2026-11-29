@@ -58,3 +58,6 @@ test('reader cannot issue account, order, cross-origin or malformed paths',async
     await assert.rejects(reader.get(path));
   assert.equal(calls.length,0);
 });
+
+test('absolute reset timestamp is interpreted as remaining duration',async()=>{const epoch=Date.parse('2026-11-27T03:00:00Z');const {reader,calls}=harness([{status:429,headers:{'X-RateLimit-Reset':String(epoch/1000+60)}}]);await assert.rejects(reader.get('/markets?status=open'));assert.equal(Date.parse(reader.status().cooldownUntil)-calls[0].at,60000);});
+test('independent evidence bypasses cached finalized response',async()=>{const {reader,calls}=harness([{status:200,data:{market:{status:'finalized'}}},{status:200,data:{market:{status:'finalized'}}}]);await reader.get('/markets/KXBTC15M-X');await reader.get('/markets/KXBTC15M-X',{independent:true});assert.equal(calls.length,2);});

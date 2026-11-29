@@ -37,7 +37,7 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
               Number(retry)*1000:Math.max(0,Date.parse(retry)-now())||0;
             const reset=Number(response.headers?.get('x-ratelimit-reset'))*1000;
             const exponential=Math.min(backoffMaxMs,backoffBaseMs*2**Math.min(strikes-1,10));
-            blockedUntil=now()+Math.max(exponential+random()*1000,retryMs,Number.isFinite(reset)?Math.max(0,reset-now()):0);
+            blockedUntil=now()+Math.max(exponential+random()*1000,retryMs,Number.isFinite(reset)?(reset>=1e12?Math.max(0,reset-now()):Math.max(0,reset)):0);
             lastRateLimitAt=new Date(now()).toISOString();
             throw limited();
           }
