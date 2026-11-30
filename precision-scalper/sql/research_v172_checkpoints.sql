@@ -1,0 +1,1 @@
+alter table public.precision_scalper_research_v17 drop constraint precision_scalper_research_v17_checkpoint_check, add constraint precision_scalper_research_v17_checkpoint_check check(checkpoint in (720,600,420,300,285,270,255,240,225,210,195,180,165,150,135,120,105,90,75,60,45,30,15));
