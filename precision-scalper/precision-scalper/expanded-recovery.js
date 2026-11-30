@@ -12,13 +12,13 @@ function summarize(rows,symbol,now){
  let conflicts=0;const closed=new Map();for(const [t,g] of groups){if(g.conflict){conflicts++;continue;}if(g.close<=now-120000)closed.set(t,g);}
  return {closed,invalid,conflicts};
 }
-function createExpandedRecovery({db,durable,reader,now=Date.now,maxMarkets=4}){
+function createExpandedRecovery({db,durable,reader,now=Date.now,maxMarkets=4,table=TABLE,assets=symbols}){
  let busy=false,turn=0;const attempted=new Map();let state={researchOnly:true,ordersEnabled:false,at:null};
  async function refresh(){
  if(busy)return;busy=true;const asOf=now(),byAsset={},queues=new Map();let checked=0,recovered=0,error=null,rateLimited=false;
  try{
- for(const s of symbols){
- const rows=await db('?select=ticker,symbol,checkpoint,close_at,observed_at&symbol=eq.'+s+'&close_at=lt.'+encodeURIComponent(new Date(asOf-120000).toISOString())+'&order=close_at.desc,ticker.asc,checkpoint.asc&limit='+CAP,'GET',null,TABLE);
+ for(const s of assets){
+ const rows=await db('?select=ticker,symbol,checkpoint,close_at,observed_at&symbol=eq.'+s+'&close_at=lt.'+encodeURIComponent(new Date(asOf-120000).toISOString())+'&order=close_at.desc,ticker.asc,checkpoint.asc&limit='+CAP,'GET',null,table);
  if(!Array.isArray(rows)||rows.length>CAP)throw Error('Invalid inventory');
  const {closed,invalid,conflicts}=summarize(rows,s,asOf);
  const restored=await durable.restore(new Map([...closed].map(([t,g])=>[t,g.close])),asOf);
@@ -30,7 +30,7 @@ function createExpandedRecovery({db,durable,reader,now=Date.now,maxMarkets=4}){
  const active=new Set([...queues.values()].flat().map(x=>x.t));for(const t of attempted.keys())if(!active.has(t))attempted.delete(t);
  for(let i=0;i<maxMarkets;i++){
  if(reader.status().cooldownUntil){rateLimited=true;break;}
- let s,x;for(let j=0;j<symbols.length;j++){s=symbols[turn++%symbols.length];x=queues.get(s)?.shift();if(x)break;}if(!x)break;
+ let s,x;for(let j=0;j<assets.length;j++){s=assets[turn++%assets.length];x=queues.get(s)?.shift();if(x)break;}if(!x)break;
  attempted.set(x.t,now());checked++;
  try{const e=await durable.verify(x.t,x.close);if(e){recovered++;byAsset[s].matchedMarkets++;byAsset[s].matchedRows+=x.points.size;byAsset[s].missingMarkets--;}}
  catch(e){if(e.code==='KALSHI_RATE_LIMIT'){rateLimited=true;break;}error='Expanded evidence recovery incomplete';}
