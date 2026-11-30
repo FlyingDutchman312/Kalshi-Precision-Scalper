@@ -1,0 +1,28 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {createMarketFeed,createAssetSampler}=require('./research-feed');
+const now=1800000000000;
+const m=s=>({ticker:'KX'+s+'15M-TEST',status:'active',open_time:new Date(now-1000).toISOString(),close_time:new Date(now+600000).toISOString()});
+test('six discovered markets use one batch in steady state',async()=>{
+ const paths=[],seen=[];
+ const f=createMarketFeed({now:()=>now,get:async p=>{paths.push(p);return {markets:p.includes('tickers=')?p.split('=')[1].split(',').map(t=>m(t.slice(2).split('15M')[0])):[m(p.split('series_ticker=KX')[1].replace('15M',''))]};},onMarket:s=>seen.push(s),onError:()=>assert.fail('unexpected error')});
+ for(let i=0;i<6;i++)await f.refresh();
+ assert.equal(f.status().known,6);const n=paths.length;await f.refresh();assert.equal(paths.length-n,1);assert.equal(seen.slice(-6).length,6);
+});
+test('missing batch market is not refreshed from stale data',async()=>{
+ let calls=0,accepted=0,errors=0;
+ const f=createMarketFeed({now:()=>now,get:async()=>({markets:++calls===1?[m('BTC')]:[]}),onMarket:()=>accepted++,onError:()=>errors++});
+ await f.refresh();await f.refresh();assert.equal(accepted,1);assert.ok(errors>0);assert.equal(f.status().known,0);
+});
+test('rate limit aborts batch cycle without additional discovery',async()=>{
+ let calls=0;const f=createMarketFeed({now:()=>now,get:async()=>{if(++calls===1)return {markets:[m('BTC')]};throw Object.assign(Error('429'),{code:'KALSHI_RATE_LIMIT'});},onMarket:()=>{},onError:()=>{}});
+ await f.refresh();await f.refresh();assert.equal(calls,2);
+});
+test('slow asset does not block another asset',async()=>{
+ let release;const received=[];const f=createAssetSampler({readSpot:async s=>s==='BNB'?new Promise(r=>release=r):{price:100},onTick:s=>received.push(s),onError:()=>{}});
+ const slow=f.sample('BNB');await f.sample('BTC');assert.deepEqual(received,['BTC']);release({price:1});await slow;assert.deepEqual(received,['BTC','BNB']);
+});
+test('failed asset cooldown is isolated and prevents repeat reads',async()=>{
+ let t=now,calls=0;const f=createAssetSampler({now:()=>t,readSpot:async()=>{calls++;throw Error('unavailable');},onTick:()=>{},onError:()=>{}});
+ await f.sample('BNB');await f.sample('BNB');await f.sample('DOGE');assert.equal(calls,2);t+=2000;await f.sample('BNB');assert.equal(calls,3);
+});
