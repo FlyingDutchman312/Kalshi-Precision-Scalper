@@ -153,6 +153,7 @@ function buildReport(rows, official, now, incomplete) {
 function createQualification({ db, get, table, durable, now = Date.now }) {
   let busy = false, report = null, failure = 'Awaiting first report';
   const official = new Map(), attempted = new Map();
+  let recoveryTurn=0;
 
   async function refresh() {
     if (busy) return;
@@ -193,7 +194,18 @@ function createQualification({ db, get, table, durable, now = Date.now }) {
       }
       const queue = [...candidates].filter(ticker => !official.has(ticker))
         .sort((a, b) => (attempted.get(a) || 0) - (attempted.get(b) || 0) || b.localeCompare(a));
-      for (const ticker of queue.slice(0, durable ? 4 : 20)) {
+      const closesByTicker=new Map();
+      for(const row of rows) if(candidates.has(row.ticker)) closesByTicker.set(row.ticker,Date.parse(row.close_at));
+      const recent=queue.filter(t=>closesByTicker.get(t)>=asOf-86400000);
+      const historical=queue.filter(t=>closesByTicker.get(t)<asOf-86400000);
+      const selected=[];
+      for(let i=0;i<(durable?4:20);i++){
+        const oldFirst=recoveryTurn++%3===2;
+        const t=(oldFirst?historical:recent).shift()||(oldFirst?recent:historical).shift();
+        if(!t)break;selected.push(t);
+      }
+      let rateLimited=false;
+      for (const ticker of selected) {
         attempted.set(ticker, now());
         try {
           if(durable){const matching=rows.filter(r=>r.ticker===ticker);const closes=new Set(matching.map(r=>Date.parse(r.close_at)));if(closes.size!==1)continue;const close=[...closes][0];const e=await durable.verify(ticker,close);if(e)official.set(ticker,{result:e.result,close});continue;}
@@ -207,10 +219,11 @@ function createQualification({ db, get, table, durable, now = Date.now }) {
             official.set(ticker, { result: market.result, close: Date.parse(market.close_time) });
           }
         } catch (error) {
-          if (error.code === 'KALSHI_RATE_LIMIT') break;
+          if (error.code === 'KALSHI_RATE_LIMIT') {rateLimited=true;break;}
         }
       }
-      report = buildReport(rows, official, asOf, incomplete);
+      const evidenceCoverage={eligibleMarkets:candidates.size,verifiedMarkets:[...candidates].filter(t=>official.has(t)).length,missingMarkets:[...candidates].filter(t=>!official.has(t)).length,rateLimited,byAsset:Object.fromEntries(symbols.map(s=>{const keys=[...candidates].filter(t=>t.startsWith('KX'+s+'15M-'));return [s,{eligible:keys.length,verified:keys.filter(t=>official.has(t)).length,missing:keys.filter(t=>!official.has(t)).length}]})),bounded:incomplete,sourceNote:'Separate official reads from the same venue, not independent providers.'};
+      report = {...buildReport(rows, official, asOf, incomplete),evidenceCoverage};
       failure = null;
     } catch {
       failure = 'Qualification data unavailable';
