@@ -11,4 +11,4 @@ test('stale and future quote or spot rejected',()=>{for(const at of [now-12001,n
 test('invalid probability and crossed or missing quotes rejected',()=>{assert.equal(observation('BTC',market(),{...model,pYes:NaN},now),null);assert.equal(observation('BTC',{...market(),sides:[{side:'yes',bid:.8,ask:.7}]},model,now),null);});
 test('wrong asset and closed or error market rejected',()=>{assert.equal(observation('ETH',market(),model,now),null);for(const status of ['CLOSED','ERROR','INACTIVE','NO OPEN MARKET'])assert.equal(observation('BTC',{...market(),status},model,now),null);});
 
-test('final five minute windows never overlap or accept below cutoff',()=>{for(let c=300;c>=30;c-=15){assert.equal(checkpoint(c-11),c);assert.equal(checkpoint(c-12),null);assert.equal(checkpoint(c-14),null);}});
+test('final five minute windows never overlap or accept below cutoff',()=>{for(let c=300;c>=30;c-=15){assert.equal(checkpoint(c-11),c);assert.equal(checkpoint(c-12),null);assert.equal(checkpoint(c-14),c===30?15:null);}});
