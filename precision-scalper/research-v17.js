@@ -1,6 +1,6 @@
 'use strict';
 // Research-only observations. No execution, selection or promotion.
-const checkpoints=Object.freeze([720,600,420,300,240,180,120,90,60,45,30,15]);
+const checkpoints=Object.freeze([720,600,420,300,285,270,255,240,225,210,195,180,165,150,135,120,105,90,75,60,45,30,15]);
 const TABLE='precision_scalper_research_v17';
 const symbols=['BTC','ETH','SOL','XRP','BNB','DOGE'];
 const valid=v=>typeof v==='number'&&Number.isFinite(v);
