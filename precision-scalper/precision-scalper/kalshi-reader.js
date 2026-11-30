@@ -3,7 +3,7 @@
 // One public GET queue for discovery and settlement. No account/order access.
 function createKalshiReader({fetchImpl=fetch, now=Date.now,
   sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)), random=Math.random,
-  intervalMs=1000, backoffBaseMs=10000, backoffMaxMs=120000}={}) {
+  intervalMs=1000, maxIntervalMs=8000, backoffBaseMs=10000, backoffMaxMs=120000}={}) {
   const base='https://external-api.kalshi.com/trade-api/v2';
   const pending=new Map(), cache=new Map(), queue=[];
   const counters={requests:0,rateLimited:0,cacheHits:0,coalesced:0,deferred:0};
@@ -31,7 +31,7 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
             headers:{Accept:'application/json','User-Agent':'PrecisionScalperResearch/1.4.1'},
             redirect:'error', signal:AbortSignal.timeout(8000)});
           if(response.status===429) {
-            counters.rateLimited++;strikes++;successes=0;adaptiveIntervalMs=Math.min(Math.max(intervalMs,1500),Math.max(intervalMs,adaptiveIntervalMs*1.25));
+            counters.rateLimited++;strikes++;successes=0;adaptiveIntervalMs=Math.min(Math.max(intervalMs,maxIntervalMs),Math.max(intervalMs,adaptiveIntervalMs*1.5));nextRequestAt=Math.max(nextRequestAt,now()+adaptiveIntervalMs);
             // Kalshi normally omits Retry-After. Respect it if a proxy supplies it.
             const retry=response.headers?.get('retry-after');
             const retryMs=retry==null?0:Number.isFinite(Number(retry))?
@@ -48,7 +48,7 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
             throw error;
           }
           const data=await response.json();
-          strikes=0;if(++successes>=30){adaptiveIntervalMs=Math.max(intervalMs,adaptiveIntervalMs-100);successes=0;}lastSuccessAt=new Date(now()).toISOString();
+          if(++successes>=60){strikes=0;adaptiveIntervalMs=Math.max(intervalMs,adaptiveIntervalMs-250);successes=0;}lastSuccessAt=new Date(now()).toISOString();
           const ttl=data?.market?.status==='finalized'?3600000:job.cacheMs;
           if(ttl>0)cache.set(job.path,{data,expires:now()+ttl});
           job.resolve(data);
@@ -74,7 +74,7 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
     pending.set(path,promise);void drain();return promise;
   }
   function status(){return {...counters,queued:queue.length,inFlight:pending.size,
-    intervalMs,adaptiveIntervalMs,cooldownUntil:now()<blockedUntil?new Date(blockedUntil).toISOString():null,
+    intervalMs,maxIntervalMs,adaptiveIntervalMs,cooldownUntil:now()<blockedUntil?new Date(blockedUntil).toISOString():null,
     lastRateLimitAt,lastSuccessAt};}
   return {get,status};
 }
