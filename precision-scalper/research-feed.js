@@ -3,14 +3,18 @@ const {symbols}=require('./core');
 function active(m,s,now){
  return typeof m?.ticker==='string'&&m.ticker.startsWith('KX'+s+'15M-')&&/^KX[A-Z0-9-]+$/.test(m.ticker)&&['active','open'].includes(m.status)&&Date.parse(m.open_time)<=now&&Date.parse(m.close_time)>now;
 }
-function createMarketFeed({get,now=Date.now,onMarket,onError}){
- const known=new Map(),retry=new Map();let busy=false,turn=0;
- const counts={batchRequests:0,discoveryRequests:0,batchMarkets:0,missingMarkets:0};
+function createMarketFeed({get,readerStatus=()=>({}),now=Date.now,onMarket,onError}){
+ const known=new Map(),retry=new Map();let busy=false,turn=0,lastSuccessfulMarketAt=null,lastDeferredAt=null;
+ const counts={batchRequests:0,discoveryRequests:0,batchMarkets:0,missingMarkets:0,cooldownSkips:0,busySkips:0};
  async function refresh(){
-  if(busy)return;busy=true;
+  if(busy){counts.busySkips++;return;}busy=true;
   try{
    const at=now();for(const [s,m] of known)if(Date.parse(m.close_time)<=at)known.delete(s);
-   if(known.size){
+   if(Date.parse(readerStatus().cooldownUntil)>at){counts.cooldownSkips++;lastDeferredAt=new Date(at).toISOString();return;}
+   // When only part of the universe is known, discover before refreshing quotes every other cycle.
+   // Never synthesize prices or extend their freshness window.
+   const discoverFirst=known.size<symbols.length&&known.size>0&&counts.batchRequests>0&&counts.discoveryRequests<=counts.batchRequests;
+   if(known.size&&!discoverFirst){
     const requested=new Map(known);
     try{
      counts.batchRequests++;
@@ -20,11 +24,12 @@ function createMarketFeed({get,now=Date.now,onMarket,onError}){
      for(const [s,prior] of requested){
       const matches=response.markets.filter(m=>m.ticker===prior.ticker);
       if(matches.length!==1||!active(matches[0],s,t)){known.delete(s);counts.missingMarkets++;onError(s,'BATCH MARKET UNAVAILABLE');continue;}
-      known.set(s,matches[0]);counts.batchMarkets++;onMarket(s,matches[0],t);
+      known.set(s,matches[0]);counts.batchMarkets++;lastSuccessfulMarketAt=new Date(t).toISOString();onMarket(s,matches[0],t);
      }
     }catch(e){for(const s of requested.keys())onError(s,e.message);if(e.code==='KALSHI_RATE_LIMIT')return;}
    }
    // At most one discovery per cycle, rotating fairly. Never retry all assets at once.
+   if(Date.parse(readerStatus().cooldownUntil)>now()){counts.cooldownSkips++;lastDeferredAt=new Date(now()).toISOString();return;}
    for(let i=0;i<symbols.length;i++){
     const s=symbols[turn++%symbols.length];if(known.has(s)||now()<(retry.get(s)||0))continue;
     try{
@@ -32,13 +37,13 @@ function createMarketFeed({get,now=Date.now,onMarket,onError}){
      const response=await get('/markets?status=open&limit=100&series_ticker=KX'+s+'15M');
      if(!Array.isArray(response?.markets))throw Error('Invalid discovery response');
      const t=now(),m=response.markets.filter(m=>active(m,s,t)).sort((a,b)=>Date.parse(a.close_time)-Date.parse(b.close_time))[0];
-     if(m){known.set(s,m);onMarket(s,m,t);retry.delete(s);}else{retry.set(s,t+15000);onError(s,'NO OPEN MARKET');}
+     if(m){known.set(s,m);lastSuccessfulMarketAt=new Date(t).toISOString();onMarket(s,m,t);retry.delete(s);}else{retry.set(s,t+15000);onError(s,'NO OPEN MARKET');}
     }catch(e){retry.set(s,now()+15000);onError(s,e.message);}
     break;
    }
   }finally{busy=false;}
  }
- return {refresh,status:()=>({...counts,known:known.size,busy})};
+ return {refresh,status:()=>({...counts,known:known.size,busy,lastSuccessfulMarketAt,lastDeferredAt})};
 }
 function createAssetSampler({readSpot,onTick,onError,now=Date.now}){
  const busy=new Set(),retry=new Map(),failures=new Map();
