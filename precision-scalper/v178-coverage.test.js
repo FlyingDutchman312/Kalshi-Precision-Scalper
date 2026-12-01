@@ -21,3 +21,15 @@ test('all 23 checkpoints remain defined; stale quote fails closed',()=>{
  assert.equal(observation('BTC',m,model,t),null);
  m.at=new Date(t).toISOString();assert.equal(observation('BTC',m,model,t).checkpoint,60);
 });
+
+test('opt-in stream snapshot still requires acknowledgment and fresh genuine trades',()=>{
+ const {createTradeFeed}=require('./trade-feed');let t=1800000000000;const handlers={};
+ const ws={readyState:1,addEventListener:(k,v)=>handlers[k]=v,send:v=>assert.equal(JSON.parse(v).params.snapshot,true),close(){this.readyState=3;}};
+ const f=createTradeFeed({allowSnapshot:true,connect:()=>ws,now:()=>t});f.start();handlers.open();
+ const emit=m=>handlers.message({data:JSON.stringify(m)});
+ const snapshot=at=>({channel:'trade',type:'snapshot',data:[{symbol:'BNB/USD',price:100,qty:1,timestamp:new Date(at).toISOString()}]});
+ emit(snapshot(t));assert.equal(f.read('BNB'),null);
+ emit({method:'subscribe',success:true,result:{channel:'trade',symbol:'BNB/USD'}});
+ emit(snapshot(t-12001));assert.equal(f.read('BNB'),null);emit(snapshot(t+1));assert.equal(f.read('BNB'),null);
+ emit(snapshot(t));assert.equal(f.read('BNB').price,100);t+=12001;assert.equal(f.read('BNB'),null);f.stop();
+});
