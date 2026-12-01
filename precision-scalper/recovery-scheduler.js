@@ -1,14 +1,14 @@
 'use strict';
 // One bounded lane per interval; never bypass the shared public GET queue.
-function createRecoveryScheduler({reader,lanes,marketStatus=null,now=Date.now}){
+function createRecoveryScheduler({reader,lanes,marketStatus=null,now=Date.now, minimumGapMs=60000, maxWaitMs=300000}){
  let turn=0,busy=false;const state={runs:0,cooldownSkips:0,busySkips:0,marketPrioritySkips:0,lastLane:null,lastRunAt:null,lastError:null};
  async function run(){
   if(busy){state.busySkips++;return;}
   if(Date.parse(reader.status().cooldownUntil)>now()){state.cooldownSkips++;return;}
   // Reserve the first opportunity after cooldown for live discovery; allow bounded recovery
   // during healthy coverage, or once every 30 minutes to prevent indefinite starvation.
-  if(marketStatus){const m=marketStatus(),r=reader.status();const last=Date.parse(state.lastRunAt);const due=Number.isFinite(last)?now()-last>=1800000:state.marketPrioritySkips>=6;
-   if(r.inFlight>0||Date.parse(r.nextRequestAt)>now()||(!due&&(m.known<6||m.busy||!m.lastSuccessfulMarketAt||now()-Date.parse(m.lastSuccessfulMarketAt)>12000))){state.marketPrioritySkips++;return;}}
+  if(marketStatus){const m=marketStatus(),r=reader.status();const last=Date.parse(state.lastRunAt);const due=Number.isFinite(last)?now()-last>=maxWaitMs:state.marketPrioritySkips>=6;
+   if((Number.isFinite(last)&&now()-last<minimumGapMs)||r.inFlight>0||(!due&&(m.known<6||m.busy||!m.lastSuccessfulMarketAt||now()-Date.parse(m.lastSuccessfulMarketAt)>12000))){state.marketPrioritySkips++;return;}}
   busy=true;const lane=lanes[turn++%lanes.length];state.lastLane=lane.name;state.lastRunAt=new Date(now()).toISOString();state.runs++;
   try{await lane.run();state.lastError=null;}catch(e){state.lastError=e?.code==='KALSHI_RATE_LIMIT'?'shared_cooldown':'recovery_lane_failed';}
   finally{busy=false;}
