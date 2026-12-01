@@ -1,12 +1,12 @@
 'use strict';
 // One bounded lane per interval; never bypass the shared public GET queue.
-function createRecoveryScheduler({reader,lanes,marketStatus=null,now=Date.now, minimumGapMs=60000, maxWaitMs=300000}){
+function createRecoveryScheduler({reader,lanes,marketStatus=null,now=Date.now, minimumGapMs=0, maxWaitMs=1800000}){
  let turn=0,busy=false;const state={runs:0,cooldownSkips:0,busySkips:0,marketPrioritySkips:0,lastLane:null,lastRunAt:null,lastError:null};
  async function run(){
   if(busy){state.busySkips++;return;}
   if(Date.parse(reader.status().cooldownUntil)>now()){state.cooldownSkips++;return;}
   // Reserve the first opportunity after cooldown for live discovery; allow bounded recovery
-  // during healthy coverage, or once every five minutes to prevent indefinite starvation.
+  // during healthy coverage, or after the configured starvation threshold to prevent indefinite starvation.
   const last=Date.parse(state.lastRunAt);if(Number.isFinite(last)&&now()-last<minimumGapMs)return;
   if(marketStatus){const m=marketStatus(),r=reader.status();const due=Number.isFinite(last)?now()-last>=maxWaitMs:state.marketPrioritySkips>=6;
    if(r.inFlight>0||(!due&&(m.known<6||m.busy||!m.lastSuccessfulMarketAt||now()-Date.parse(m.lastSuccessfulMarketAt)>12000))){state.marketPrioritySkips++;return;}}
