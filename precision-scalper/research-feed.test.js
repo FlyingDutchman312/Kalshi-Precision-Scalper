@@ -26,3 +26,13 @@ test('failed asset cooldown is isolated and prevents repeat reads',async()=>{
  let t=now,calls=0;const f=createAssetSampler({now:()=>t,readSpot:async()=>{calls++;throw Error('unavailable');},onTick:()=>{},onError:()=>{}});
  await f.sample('BNB');await f.sample('BNB');await f.sample('DOGE');assert.equal(calls,2);t+=2000;await f.sample('BNB');assert.equal(calls,3);
 });
+
+test('active cooldown never submits market requests or refreshes stale observations',async()=>{
+ let calls=0,t=now;const f=createMarketFeed({now:()=>t,readerStatus:()=>({cooldownUntil:new Date(now+60000).toISOString()}),get:async()=>{calls++;return {markets:[m('BTC')]};},onMarket:()=>{},onError:()=>{}});
+ await f.refresh();assert.equal(calls,0);assert.equal(f.status().cooldownSkips,1);assert.equal(f.status().lastSuccessfulMarketAt,null);t+=60001;await f.refresh();assert.equal(calls,1);
+});
+test('incomplete market inventory gets a discovery-first cycle',async()=>{
+ const paths=[];const f=createMarketFeed({now:()=>now,get:async p=>{paths.push(p);if(p.includes('tickers='))return {markets:[m('BTC')]};const s=p.split('series_ticker=KX')[1].replace('15M','');return {markets:s==='BTC'?[m(s)]:[]};},onMarket:()=>{},onError:()=>{}});
+ for(let i=0;i<5;i++)await f.refresh();
+ assert.ok(paths.some(p=>p.includes('KXETH15M')));assert.equal(f.status().known,1);
+});
