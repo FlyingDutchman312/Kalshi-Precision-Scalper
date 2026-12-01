@@ -55,7 +55,7 @@ function createDurable({db,get,now=Date.now,maxMarkets=8}){
  }
  async function refresh(){
    if(busy)return;busy=true;const asOf=now(), candidates=new Map(), errors=[];
-   let checked=0,settled=0,conflicts=0,recent=0,historical=0;
+   let checked=0,settled=0,conflicts=0,recent=0,historical=0,rateLimited=false;
    try{
      for(const table of allowed){
        for(const lane of ['recent','historical']){
@@ -93,10 +93,10 @@ function createDurable({db,get,now=Date.now,maxMarkets=8}){
          }
          if(!total)throw Error('Settlement post-write verification empty');
          settled++;
-       }catch(err){errors.push(err.message);if(/conflict/i.test(err.message))conflicts++;if(err.code==='KALSHI_RATE_LIMIT')break;}
+       }catch(err){if(err.code==='KALSHI_RATE_LIMIT'){rateLimited=true;break;}errors.push(err.message);if(/conflict/i.test(err.message))conflicts++;}
      }
    }catch(err){errors.push(err.message);}
-   finally{busy=false;state={researchOnly:true,ordersEnabled:false,promotionEnabled:false,checked,settled,conflicts,recent,historical,error:[...new Set(errors)].join('; ')||null,lastCompletedAt:iso(now())};}
+   finally{busy=false;state={researchOnly:true,ordersEnabled:false,promotionEnabled:false,checked,settled,conflicts,recent,historical,rateLimited,error:[...new Set(errors)].join('; ')||null,lastCompletedAt:iso(now())};}
    return state;
  }
  return {refresh,status:()=>({...state,busy}),verify,lookup,restore};
