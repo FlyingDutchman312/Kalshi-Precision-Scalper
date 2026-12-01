@@ -5,7 +5,7 @@ const {createRecoveryScheduler}=require('./recovery-scheduler');
 const {checkpoints,observation}=require('./research-v17');
 test('recovery remains bounded and rotates lanes under pacing',async()=>{
  let t=1700000000000, calls=[];
- const scheduler=createRecoveryScheduler({now:()=>t,reader:{status:()=>({inFlight:0,nextRequestAt:new Date(t+30000).toISOString()})},marketStatus:()=>({known:6,busy:false,lastSuccessfulMarketAt:new Date(t).toISOString()}),lanes:[{name:'a',run:async()=>calls.push('a')},{name:'b',run:async()=>calls.push('b')}]});
+ const scheduler=createRecoveryScheduler({minimumGapMs:60000,maxWaitMs:300000,now:()=>t,reader:{status:()=>({inFlight:0,nextRequestAt:new Date(t+30000).toISOString()})},marketStatus:()=>({known:6,busy:false,lastSuccessfulMarketAt:new Date(t).toISOString()}),lanes:[{name:'a',run:async()=>calls.push('a')},{name:'b',run:async()=>calls.push('b')}]});
  await scheduler.run();t+=10000;await scheduler.run();assert.deepEqual(calls,['a']);t+=50000;await scheduler.run();assert.deepEqual(calls,['a','b']);
 });
 test('cooldown prevents recovery',async()=>{
