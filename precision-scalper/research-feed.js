@@ -4,17 +4,20 @@ function active(m,s,now){
  return typeof m?.ticker==='string'&&m.ticker.startsWith('KX'+s+'15M-')&&/^KX[A-Z0-9-]+$/.test(m.ticker)&&['active','open'].includes(m.status)&&Date.parse(m.open_time)<=now&&Date.parse(m.close_time)>now;
 }
 function createMarketFeed({get,readerStatus=()=>({}),now=Date.now,onMarket,onError}){
- const known=new Map(),retry=new Map();let busy=false,turn=0,lastSuccessfulMarketAt=null,lastDeferredAt=null;
- const counts={batchRequests:0,discoveryRequests:0,batchMarkets:0,missingMarkets:0,cooldownSkips:0,busySkips:0};
+ const known=new Map(),retry=new Map();let busy=false,turn=0,lastSuccessfulMarketAt=null,lastDeferredAt=null,preferDiscovery=true;
+ const counts={batchRequests:0,discoveryRequests:0,batchMarkets:0,missingMarkets:0,cooldownSkips:0,busySkips:0,pacingSkips:0,discoveryTurns:0};
  async function refresh(){
   if(busy){counts.busySkips++;return;}busy=true;
   try{
    const at=now();for(const [s,m] of known)if(Date.parse(m.close_time)<=at)known.delete(s);
    if(Date.parse(readerStatus().cooldownUntil)>at){counts.cooldownSkips++;lastDeferredAt=new Date(at).toISOString();return;}
-   // When only part of the universe is known, discover before refreshing quotes every other cycle.
-   // Never synthesize prices or extend their freshness window.
-   const discoverFirst=known.size<symbols.length&&known.size>0&&counts.batchRequests>0&&counts.discoveryRequests<=counts.batchRequests;
+   // One request per cycle. Alternate discovery and batch refresh when both are useful.
+   const reader=readerStatus();
+   if(Date.parse(reader.nextRequestAt)>at||reader.inFlight>0){counts.pacingSkips++;lastDeferredAt=new Date(at).toISOString();return;}
+   const missingDue=symbols.some(s=>!known.has(s)&&at>=(retry.get(s)||0));
+   const discoverFirst=missingDue&&(!known.size||preferDiscovery);
    if(known.size&&!discoverFirst){
+    preferDiscovery=true;
     const requested=new Map(known);
     try{
      counts.batchRequests++;
@@ -26,14 +29,15 @@ function createMarketFeed({get,readerStatus=()=>({}),now=Date.now,onMarket,onErr
       if(matches.length!==1||!active(matches[0],s,t)){known.delete(s);counts.missingMarkets++;onError(s,'BATCH MARKET UNAVAILABLE');continue;}
       known.set(s,matches[0]);counts.batchMarkets++;lastSuccessfulMarketAt=new Date(t).toISOString();onMarket(s,matches[0],t);
      }
-    }catch(e){for(const s of requested.keys())onError(s,e.message);if(e.code==='KALSHI_RATE_LIMIT')return;}
+    }catch(e){for(const s of requested.keys())onError(s,e.message);}
+    return;
    }
    // At most one discovery per cycle, rotating fairly. Never retry all assets at once.
    if(Date.parse(readerStatus().cooldownUntil)>now()){counts.cooldownSkips++;lastDeferredAt=new Date(now()).toISOString();return;}
    for(let i=0;i<symbols.length;i++){
     const s=symbols[turn++%symbols.length];if(known.has(s)||now()<(retry.get(s)||0))continue;
     try{
-     counts.discoveryRequests++;
+     preferDiscovery=false;counts.discoveryTurns++;counts.discoveryRequests++;
      const response=await get('/markets?status=open&limit=100&series_ticker=KX'+s+'15M');
      if(!Array.isArray(response?.markets))throw Error('Invalid discovery response');
      const t=now(),m=response.markets.filter(m=>active(m,s,t)).sort((a,b)=>Date.parse(a.close_time)-Date.parse(b.close_time))[0];
