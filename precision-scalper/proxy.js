@@ -3,7 +3,7 @@ async function json(url){const r=await fetch(url,{headers:{Accept:'application/j
 function validate(price,at,source,now=Date.now()){if(price==null||price===''||at==null||at==='')throw Error('Invalid trade price or timestamp');price=Number(price);at=Number(at);if(!Number.isFinite(at)||!Number.isFinite(price)||price<=0||at<=0)throw Error('Invalid trade price or timestamp');if(now-at>12000)throw Error('Stale trade: '+Math.round((now-at)/1000)+'s old');if(at>now)throw Error('Future trade timestamp');return {price,at,source};}
 const assets=['BTC','ETH','SOL','XRP','BNB','DOGE'];
 const plans={BNB:['coinbase','kraken','binanceus'],DOGE:['coinbase','kraken']};
-function createSpotProvider({request=json,now=Date.now}={}){
+function createSpotProvider({request=json,now=Date.now,readStream=()=>null}={}){
  const states=new Map(),preferred=new Map(),busy=new Map();
  function entry(s,p){const k=s+':'+p;if(!states.has(k))states.set(k,{attempts:0,successes:0,failures:0,consecutiveFailures:0,retryAt:0,lastError:null,lastTradeAt:null,lastSuccessAt:null});return states.get(k);}
  async function trade(s,p){
@@ -13,6 +13,7 @@ function createSpotProvider({request=json,now=Date.now}={}){
  }
  async function read(s){
  if(!assets.includes(s))throw Error('Unsupported spot asset');
+ if(plans[s]){const d=entry(s,'kraken_stream');d.attempts++;try{const t=readStream(s);if(!t||t.source!=='Kraken '+s+'-USD')throw Error('No validated stream trade');const tick=validate(t.price,t.at,t.source,now());d.successes++;d.consecutiveFailures=0;d.lastError=null;d.lastTradeAt=tick.at;d.lastSuccessAt=now();return tick;}catch{d.failures++;d.consecutiveFailures++;d.lastError='NO FRESH STREAM TRADE';}}
  const ps=plans[s]||['coinbase'],pref=preferred.get(s),order=pref?[pref,...ps.filter(p=>p!==pref)]:ps;
  for(const p of order){const d=entry(s,p);if(now()<d.retryAt)continue;d.attempts++;
  try{const tick=await trade(s,p);d.successes++;d.consecutiveFailures=0;d.retryAt=0;d.lastError=null;d.lastTradeAt=tick.at;d.lastSuccessAt=now();preferred.set(s,p);return tick;}
@@ -21,7 +22,7 @@ function createSpotProvider({request=json,now=Date.now}={}){
  throw Error('No fresh USD spot source available');
  }
  function readSpot(s){if(busy.has(s))return busy.get(s);const p=read(s).finally(()=>busy.delete(s));busy.set(s,p);return p;}
- function status(){return Object.fromEntries(assets.map(s=>[s,{preferred:preferred.get(s)||null,providers:Object.fromEntries((plans[s]||['coinbase']).map(p=>[p,{...entry(s,p)}]))}]));}
+ function status(){return Object.fromEntries(assets.map(s=>[s,{preferred:preferred.get(s)||null,providers:Object.fromEntries((plans[s]?['kraken_stream',...plans[s]]:['coinbase']).map(p=>[p,{...entry(s,p)}]))}]));}
  return {readSpot,status};
 }
 const provider=createSpotProvider();
