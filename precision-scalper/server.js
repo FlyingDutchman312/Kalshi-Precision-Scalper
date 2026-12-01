@@ -1,7 +1,7 @@
 const zlib=require('node:zlib');const http=require('node:http'),fs=require('node:fs'),path=require('node:path');const {symbols,evaluate}=require('./core');
 const {estimate,checkpoint}=require('./probability');const {readSpot,providerStatus}=require('./proxy');const samples={};const expanded=require('./research-v17');
 const kalshiReader=require('./kalshi-reader').createKalshiReader({intervalMs:8000,maxIntervalMs:30000,backoffBaseMs:30000,backoffMaxMs:300000});const url=(process.env.SUPABASE_URL||'').replace(/\/$/,'');const key=process.env.SUPABASE_SERVICE_ROLE_KEY||'';const configured=!!(url&&key);const policy={min:Number(process.env.MIN_PRICE_CENTS||90)/100,max:Number(process.env.MAX_PRICE_CENTS||96)/100,window:Number(process.env.WINDOW_SECONDS||180),minimum:15,spread:Number(process.env.MAX_SPREAD_CENTS||2)/100};if(!Object.values(policy).every(Number.isFinite)||policy.min<.5||policy.max>=1||policy.min>policy.max||policy.window>180||policy.window<15||policy.spread<0)throw Error('Invalid scanner configuration');
-const state={version:'1.7.6',bandwidthMode:'low-v1',reportRefreshSeconds:300,settlementRefreshSeconds:300,economics:null,economicsError:null,probability:{},probabilityJournal:[],probabilityError:null,researchOnly:true,ordersEnabled:false,configured,policy,markets:{},lastPoll:null,storageError:null,settlementError:null,journal:[]};
+const state={version:'1.7.7',bandwidthMode:'low-v1',reportRefreshSeconds:300,settlementRefreshSeconds:300,economics:null,economicsError:null,probability:{},probabilityJournal:[],probabilityError:null,researchOnly:true,ordersEnabled:false,configured,policy,markets:{},lastPoll:null,storageError:null,settlementError:null,journal:[]};
 state.expandedResearch={researchOnly:true,checkpoints:expanded.checkpoints,byAsset:{},stored:{},error:null,inventoryAt:null};
 function researchStatus(symbol,reason){const a=state.expandedResearch.byAsset[symbol]||{counts:{}};a.reason=reason;a.at=new Date().toISOString();a.counts[reason]=(a.counts[reason]||0)+1;state.expandedResearch.byAsset[symbol]=a;}
 let inventoryBusy=false;
@@ -77,7 +77,7 @@ const probabilityRecovery=require('./probability-recovery').createProbabilityRec
 const expandedRecovery=require('./expanded-recovery').createExpandedRecovery({db,durable,reader:kalshiReader,maxMarkets:1});
 const quoteRecovery=require('./expanded-recovery').createExpandedRecovery({db,durable,reader:kalshiReader,table:'precision_scalper_quote_v175',assets:['BNB','DOGE'],maxMarkets:1});
 let recoveryBusy=false;
-const scheduler=require('./recovery-scheduler').createRecoveryScheduler({reader:kalshiReader,lanes:[
+const scheduler=require('./recovery-scheduler').createRecoveryScheduler({reader:kalshiReader,marketStatus:marketFeed.status,lanes:[
  {name:'settlement',run:refreshSettlements},
  {name:'probability',run:async()=>{await probabilityRecovery.refresh();state.probabilityRecovery=probabilityRecovery.status();}},
  {name:'expanded',run:async()=>{await expandedRecovery.refresh();state.expandedRecovery=expandedRecovery.status();}},
