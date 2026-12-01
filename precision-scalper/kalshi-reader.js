@@ -6,7 +6,7 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
   intervalMs=1000, maxIntervalMs=8000, backoffBaseMs=10000, backoffMaxMs=120000}={}) {
   const base='https://external-api.kalshi.com/trade-api/v2';
   const pending=new Map(), cache=new Map(), queue=[];
-  const counters={requests:0,rateLimited:0,cacheHits:0,coalesced:0,deferred:0};
+  const counters={requests:0,rateLimited:0,cacheHits:0,coalesced:0,deferred:0,expired:0,discovery:0,quotes:0,settlement:0};
   let running=false, nextRequestAt=0, blockedUntil=0, strikes=0;
   let lastRateLimitAt=null, lastSuccessAt=null;
   let adaptiveIntervalMs=intervalMs, successes=0;
@@ -18,15 +18,15 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
     if(running)return;running=true;
     try {
       while(queue.length) {
+        // Select the next job after pacing, so newly queued live work can take priority.
+        const wait=Math.max(0,nextRequestAt-now());
+        if(now()>=blockedUntil&&wait)await sleep(wait);
         queue.sort((a,b)=>a.priority-b.priority||a.created-b.created);
         const job=queue.shift();
         try {
           if(now()<blockedUntil){counters.deferred++;throw limited();}
-          const wait=Math.max(0,nextRequestAt-now());
-          if(wait)await sleep(wait);
-          if(now()<blockedUntil){counters.deferred++;throw limited();}
-          if(now()-job.created>job.maxQueueMs)throw Error('Kalshi read expired in queue');
-          nextRequestAt=now()+adaptiveIntervalMs;counters.requests++;
+          if(now()-job.created>job.maxQueueMs){counters.expired++;throw Error('Kalshi read expired in queue');}
+          nextRequestAt=now()+adaptiveIntervalMs;counters.requests++;counters[job.kind]++;
           const response=await fetchImpl(base+job.path,{
             headers:{Accept:'application/json','User-Agent':'PrecisionScalperResearch/1.4.1'},
             redirect:'error', signal:AbortSignal.timeout(8000)});
@@ -67,15 +67,16 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
     if(now()<blockedUntil){counters.deferred++;return Promise.reject(limited());}
     if(queue.length>=80)return Promise.reject(Error('Kalshi read queue full'));
     const detail=!path.startsWith('/markets?');
+    const kind=detail?'settlement':path.includes('series_ticker=')?'discovery':'quotes';
     const promise=new Promise((resolve,reject)=>queue.push({path,resolve,reject,
-      created:now(),priority:detail?1:0,maxQueueMs:detail?60000:12000,
+      created:now(),kind,priority:detail?2:kind==='discovery'?0:1,maxQueueMs:detail?60000:Math.max(12000,maxIntervalMs+8000),
       // Live quotes are never served from a cache. Settlement details may be shared.
       cacheMs:detail?60000:0}));
     pending.set(path,promise);void drain();return promise;
   }
   function status(){return {...counters,queued:queue.length,inFlight:pending.size,
     intervalMs,maxIntervalMs,adaptiveIntervalMs,cooldownUntil:now()<blockedUntil?new Date(blockedUntil).toISOString():null,
-    lastRateLimitAt,lastSuccessAt};}
+    lastRateLimitAt,lastSuccessAt,nextRequestAt:new Date(nextRequestAt).toISOString()};}
   return {get,status};
 }
 module.exports={createKalshiReader};
