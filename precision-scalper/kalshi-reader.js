@@ -36,7 +36,8 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
             const retry=response.headers?.get('retry-after');
             const retryMs=retry==null?0:Number.isFinite(Number(retry))?
               Number(retry)*1000:Math.max(0,Date.parse(retry)-now())||0;
-            const reset=Number(response.headers?.get('x-ratelimit-reset'))*1000;
+            const rawReset=response.headers?.get('x-ratelimit-reset');
+            const reset=rawReset==null||rawReset===''?NaN:Number(rawReset)*1000;
             const exponential=Math.min(backoffMaxMs,backoffBaseMs*2**Math.min(strikes-1,10));
             blockedUntil=now()+Math.max(exponential+random()*1000,retryMs,Number.isFinite(reset)?(reset>=1e12?Math.max(0,reset-now()):Math.max(0,reset)):0);
             lastRateLimitAt=new Date(now()).toISOString();
@@ -69,7 +70,7 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
     const detail=!path.startsWith('/markets?');
     const kind=detail?'settlement':path.includes('series_ticker=')?'discovery':'quotes';
     const promise=new Promise((resolve,reject)=>queue.push({path,resolve,reject,
-      created:now(),kind,priority:detail?2:kind==='discovery'?0:1,maxQueueMs:detail?60000:Math.max(12000,maxIntervalMs+8000),
+      created:now(),kind,priority:detail?2:kind==='discovery'?1:0,maxQueueMs:detail?60000:Math.max(12000,maxIntervalMs+8000),
       // Live quotes are never served from a cache. Settlement details may be shared.
       cacheMs:detail?60000:0}));
     pending.set(path,promise);void drain();return promise;
