@@ -4,7 +4,7 @@ function active(m,s,now){
  return typeof m?.ticker==='string'&&m.ticker.startsWith('KX'+s+'15M-')&&/^KX[A-Z0-9-]+$/.test(m.ticker)&&['active','open'].includes(m.status)&&Date.parse(m.open_time)<=now&&Date.parse(m.close_time)>now;
 }
 function createMarketFeed({get,readerStatus=()=>({}),now=Date.now,onMarket,onError}){
- const known=new Map(),retry=new Map();let busy=false,turn=0,lastSuccessfulMarketAt=null,lastDeferredAt=null,preferDiscovery=true;
+ const known=new Map(),retry=new Map();let busy=false,turn=0,lastSuccessfulMarketAt=null,lastDeferredAt=null,preferDiscovery=true,batchesSinceDiscovery=0;
  const counts={batchRequests:0,discoveryRequests:0,batchMarkets:0,missingMarkets:0,cooldownSkips:0,busySkips:0,pacingSkips:0,discoveryTurns:0};
  async function refresh(){
   if(busy){counts.busySkips++;return;}busy=true;
@@ -15,9 +15,12 @@ function createMarketFeed({get,readerStatus=()=>({}),now=Date.now,onMarket,onErr
    const reader=readerStatus();
    if(Date.parse(reader.nextRequestAt)>at||reader.inFlight>0){counts.pacingSkips++;lastDeferredAt=new Date(at).toISOString();return;}
    const missingDue=symbols.some(s=>!known.has(s)&&at>=(retry.get(s)||0));
-   const discoverFirst=missingDue&&(!known.size||preferDiscovery);
+   // At slow pacing, use two batch refresh turns for every missing-series discovery.
+// Keep discovery bounded and fair, and never bypass shared pacing/cooldown.
+const slow=(reader.adaptiveIntervalMs||0)>12000;
+const discoverFirst=missingDue&&(!known.size||(slow?batchesSinceDiscovery>=2:preferDiscovery));
    if(known.size&&!discoverFirst){
-    preferDiscovery=true;
+    preferDiscovery=true;batchesSinceDiscovery++;
     const requested=new Map(known);
     try{
      counts.batchRequests++;
@@ -37,7 +40,7 @@ function createMarketFeed({get,readerStatus=()=>({}),now=Date.now,onMarket,onErr
    for(let i=0;i<symbols.length;i++){
     const s=symbols[turn++%symbols.length];if(known.has(s)||now()<(retry.get(s)||0))continue;
     try{
-     preferDiscovery=false;counts.discoveryTurns++;counts.discoveryRequests++;
+     preferDiscovery=false;batchesSinceDiscovery=0;counts.discoveryTurns++;counts.discoveryRequests++;
      const response=await get('/markets?status=open&limit=100&series_ticker=KX'+s+'15M');
      if(!Array.isArray(response?.markets))throw Error('Invalid discovery response');
      const t=now(),m=response.markets.filter(m=>active(m,s,t)).sort((a,b)=>Date.parse(a.close_time)-Date.parse(b.close_time))[0];
