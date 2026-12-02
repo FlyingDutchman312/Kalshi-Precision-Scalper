@@ -17,7 +17,7 @@ function createTradeFeed({connect=()=>new WebSocket('wss://ws.kraken.com/v2'),no
  for(const d of m.data){const t=acks.has(d?.symbol)?parseTrade(d,now()):null;if(!t){counts.rejected++;continue;}const prev=trades.get(t.symbol);if(!prev||t.at>prev.at){trades.set(t.symbol,t);counts.accepted++;delay=1000;error=null;}}
  }catch{error='Invalid trade message';}});
  s.addEventListener('close',()=>{if(ws!==s)return;ws=null;trades.clear();acks.clear();retry();});
- s.addEventListener('error',()=>{if(ws===s){error='Socket error';s.close();}});
+ s.addEventListener('error',()=>{if(ws!==s)return;error='Socket error';ws=null;trades.clear();acks.clear();retry();try{s.close();}catch{}});
  }
  function start(){if(!stopped)return;stopped=false;open();}
  function stop(){stopped=true;if(timer!==null){cancel(timer);timer=null;}const s=ws;ws=null;trades.clear();acks.clear();s?.close();}
