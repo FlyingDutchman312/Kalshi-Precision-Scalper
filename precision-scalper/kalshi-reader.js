@@ -3,13 +3,14 @@
 // One public GET queue for discovery and settlement. No account/order access.
 function createKalshiReader({fetchImpl=fetch, now=Date.now,
   sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)), random=Math.random,
-  intervalMs=1000, maxIntervalMs=8000, backoffBaseMs=10000, backoffMaxMs=120000}={}) {
+  intervalMs=1000, maxIntervalMs=8000, backoffBaseMs=10000, backoffMaxMs=120000, coordinatedPacing=false}={}) {
   const base='https://external-api.kalshi.com/trade-api/v2';
   const pending=new Map(), cache=new Map(), queue=[];
   const counters={requests:0,rateLimited:0,cacheHits:0,coalesced:0,deferred:0,expired:0,discovery:0,quotes:0,settlement:0};
   let running=false, nextRequestAt=0, blockedUntil=0, strikes=0;
   let lastRateLimitAt=null, lastSuccessAt=null;
-  let adaptiveIntervalMs=intervalMs, successes=0;
+  let adaptiveIntervalMs=intervalMs, successes=0, pacingRecoveries=0;
+  let cooldownReason=null;
   function limited() {
     const e=new Error('Kalshi HTTP 429; shared backoff active');
     e.code='KALSHI_RATE_LIMIT';e.retryAt=new Date(blockedUntil).toISOString();return e;
@@ -39,7 +40,10 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
             const rawReset=response.headers?.get('x-ratelimit-reset');
             const reset=rawReset==null||rawReset===''?NaN:Number(rawReset)*1000;
             const exponential=Math.min(backoffMaxMs,backoffBaseMs*2**Math.min(strikes-1,10));
-            blockedUntil=now()+Math.max(exponential+random()*1000,retryMs,Number.isFinite(reset)?(reset>=1e12?Math.max(0,reset-now()):Math.max(0,reset)):0);
+            const resetMs=Number.isFinite(reset)?(reset>=1e12?Math.max(0,reset-now()):Math.max(0,reset)):0;
+            const localDelay=exponential+random()*1000;
+            blockedUntil=now()+Math.max(localDelay,retryMs,resetMs);
+            cooldownReason=retryMs>=localDelay&&retryMs>=resetMs?'retry_after':resetMs>=localDelay?'rate_limit_reset':'local_backoff';
             lastRateLimitAt=new Date(now()).toISOString();
             throw limited();
           }
@@ -49,7 +53,7 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
             throw error;
           }
           const data=await response.json();
-          if(++successes>=60){strikes=0;adaptiveIntervalMs=Math.max(intervalMs,adaptiveIntervalMs-250);successes=0;}lastSuccessAt=new Date(now()).toISOString();
+          if(++successes>=(coordinatedPacing?12:60)){strikes=coordinatedPacing?Math.max(0,strikes-1):0;adaptiveIntervalMs=Math.max(intervalMs,adaptiveIntervalMs-(coordinatedPacing?Math.max(250,Math.floor(adaptiveIntervalMs*0.1)):250));successes=0;pacingRecoveries++;}lastSuccessAt=new Date(now()).toISOString();
           const ttl=data?.market?.status==='finalized'?3600000:job.cacheMs;
           if(ttl>0)cache.set(job.path,{data,expires:now()+ttl});
           job.resolve(data);
@@ -77,7 +81,7 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
   }
   function status(){return {...counters,queued:queue.length,inFlight:pending.size,
     intervalMs,maxIntervalMs,adaptiveIntervalMs,cooldownUntil:now()<blockedUntil?new Date(blockedUntil).toISOString():null,
-    lastRateLimitAt,lastSuccessAt,nextRequestAt:new Date(nextRequestAt).toISOString()};}
+    lastRateLimitAt,lastSuccessAt,consecutiveSuccesses:successes,backoffStrikes:strikes,pacingRecoveries,cooldownReason:now()<blockedUntil?cooldownReason:null,nextRequestAt:new Date(nextRequestAt).toISOString()};}
   return {get,status};
 }
 module.exports={createKalshiReader};
