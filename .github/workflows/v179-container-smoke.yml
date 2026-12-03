@@ -1,4 +1,4 @@
-name: V1.7.9 container smoke
+name: Precision Scalper container smoke
 on:
   pull_request:
     paths:
@@ -35,12 +35,15 @@ jobs:
               for(let i=0;i<40;i++){try{r=await fetch("http://127.0.0.1:3000/api/health");break;}catch{await new Promise(x=>setTimeout(x,250));}}
               assert.ok(r && r.ok,"health endpoint");
               const h=await r.json();
-              assert.equal(h.version,"1.7.9");
+              assert.equal(h.version,require("./package.json").version);
               assert.equal(h.researchOnly,true);
               assert.equal(h.ordersEnabled,false);
               assert.equal(h.configured,false);
               const rejected=await fetch("http://127.0.0.1:3000/api/health",{method:"POST"});
               assert.equal(rejected.status,405);
-              console.log("V1.7.9 offline health and read-only safety passed");
+              assert.equal(h.researchCoveragePolicy.maxQuoteAgeMs,12000);
+              assert.equal(h.researchCoveragePolicy.maxSpotAgeMs,12000);
+              assert.equal(h.researchCoveragePolicy.checkpointSeconds.length,23);
+              console.log(h.version+" offline health and read-only safety passed");
             }finally{p.kill("SIGTERM");}
           })().catch(e=>{console.error(e);process.exitCode=1;});'
