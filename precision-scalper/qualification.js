@@ -155,7 +155,8 @@ function createQualification({ db, get, table, durable, now = Date.now }) {
   const official = new Map(), attempted = new Map();
   let recoveryTurn=0;
 
-  async function refresh() {
+  async function refresh({maxRecoveryMarkets=durable?4:20}={}) {
+    if(!Number.isInteger(maxRecoveryMarkets)||maxRecoveryMarkets<0||maxRecoveryMarkets>(durable?4:20))throw Error('Invalid qualification recovery budget');
     if (busy) return;
     busy = true;
     try {
@@ -199,7 +200,7 @@ function createQualification({ db, get, table, durable, now = Date.now }) {
       const recent=queue.filter(t=>closesByTicker.get(t)>=asOf-86400000);
       const historical=queue.filter(t=>closesByTicker.get(t)<asOf-86400000);
       const selected=[];
-      for(let i=0;i<(durable?4:20);i++){
+      for(let i=0;i<maxRecoveryMarkets;i++){
         const oldFirst=recoveryTurn++%3===2;
         const t=(oldFirst?historical:recent).shift()||(oldFirst?recent:historical).shift();
         if(!t)break;selected.push(t);
