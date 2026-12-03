@@ -4,12 +4,12 @@ function active(m,s,now){
  return typeof m?.ticker==='string'&&m.ticker.startsWith('KX'+s+'15M-')&&/^KX[A-Z0-9-]+$/.test(m.ticker)&&['active','open'].includes(m.status)&&Date.parse(m.open_time)<=now&&Date.parse(m.close_time)>now;
 }
 function createMarketFeed({get,readerStatus=()=>({}),now=Date.now,onMarket,onError,rolloverPrefetch=false}){
- const known=new Map(),retry=new Map(),nextMarkets=new Map();let busy=false,turn=0,lastSuccessfulMarketAt=null,lastDeferredAt=null,preferDiscovery=true,batchesSinceDiscovery=0;
+ const known=new Map(),retry=new Map(),nextMarkets=new Map(),confirmed=new Map();let busy=false,turn=0,lastSuccessfulMarketAt=null,lastDeferredAt=null,preferDiscovery=true,batchesSinceDiscovery=0;
  const counts={batchRequests:0,discoveryRequests:0,batchMarkets:0,missingMarkets:0,cooldownSkips:0,busySkips:0,pacingSkips:0,discoveryTurns:0,prefetched:0,rolloverPromoted:0};
  async function refresh(){
   if(busy){counts.busySkips++;return;}busy=true;
   try{
-   const at=now();for(const [s,m] of known)if(Date.parse(m.close_time)<=at)known.delete(s);
+   const at=now();for(const [s,m] of known)if(Date.parse(m.close_time)<=at){known.delete(s);confirmed.delete(s);}
    // Prefetched tickers are identities only; never publish their old quote as live.
    for(const [s,m] of nextMarkets){if(Date.parse(m.close_time)<=at){nextMarkets.delete(s);continue;}if(!known.has(s)&&Date.parse(m.open_time)<=at){known.set(s,m);nextMarkets.delete(s);counts.rolloverPromoted++;}}
    if(Date.parse(readerStatus().cooldownUntil)>at){counts.cooldownSkips++;lastDeferredAt=new Date(at).toISOString();return;}
@@ -31,8 +31,8 @@ const discoverFirst=missingDue&&(!known.size||(slow?batchesSinceDiscovery>=2:pre
      const t=now();
      for(const [s,prior] of requested){
       const matches=response.markets.filter(m=>m.ticker===prior.ticker);
-      if(matches.length!==1||!active(matches[0],s,t)){known.delete(s);counts.missingMarkets++;onError(s,'BATCH MARKET UNAVAILABLE');continue;}
-      known.set(s,matches[0]);counts.batchMarkets++;lastSuccessfulMarketAt=new Date(t).toISOString();onMarket(s,matches[0],t);
+      if(matches.length!==1||!active(matches[0],s,t)){known.delete(s);confirmed.delete(s);counts.missingMarkets++;onError(s,'BATCH MARKET UNAVAILABLE');continue;}
+      known.set(s,matches[0]);confirmed.set(s,t);counts.batchMarkets++;lastSuccessfulMarketAt=new Date(t).toISOString();onMarket(s,matches[0],t);
      }
     }catch(e){for(const s of requested.keys())onError(s,e.message);}
     return;
@@ -47,13 +47,13 @@ const discoverFirst=missingDue&&(!known.size||(slow?batchesSinceDiscovery>=2:pre
      if(!Array.isArray(response?.markets))throw Error('Invalid discovery response');
      const t=now(),m=response.markets.filter(m=>active(m,s,t)).sort((a,b)=>Date.parse(a.close_time)-Date.parse(b.close_time))[0];
      if(rolloverPrefetch){const next=response.markets.filter(x=>typeof x?.ticker==='string'&&x.ticker.startsWith('KX'+s+'15M-')&&/^KX[A-Z0-9-]+$/.test(x.ticker)&&['active','open','initialized'].includes(x.status)&&Date.parse(x.open_time)>t&&Date.parse(x.open_time)-t<=900000&&Date.parse(x.close_time)-Date.parse(x.open_time)===900000).sort((a,b)=>Date.parse(a.open_time)-Date.parse(b.open_time))[0];if(next){nextMarkets.set(s,next);counts.prefetched++;}}
-     if(m){known.set(s,m);lastSuccessfulMarketAt=new Date(t).toISOString();onMarket(s,m,t);retry.delete(s);}else{retry.set(s,t+15000);onError(s,'NO OPEN MARKET');}
+     if(m){known.set(s,m);confirmed.set(s,t);lastSuccessfulMarketAt=new Date(t).toISOString();onMarket(s,m,t);retry.delete(s);}else{retry.set(s,t+15000);onError(s,'NO OPEN MARKET');}
     }catch(e){retry.set(s,now()+15000);onError(s,e.message);}
     break;
    }
   }finally{busy=false;}
  }
- return {refresh,status:()=>({...counts,known:known.size,prefetchedKnown:nextMarkets.size,busy,lastSuccessfulMarketAt,lastDeferredAt})};
+ return {refresh,status:()=>({...counts,known:known.size,freshKnown:[...confirmed].filter(([s,t])=>known.has(s)&&Date.parse(known.get(s).close_time)>now()&&now()-t>=0&&now()-t<=12000).length,prefetchedKnown:nextMarkets.size,busy,lastSuccessfulMarketAt,lastDeferredAt})};
 }
 function createAssetSampler({readSpot,onTick,onError,now=Date.now}){
  const busy=new Set(),retry=new Map(),failures=new Map();
