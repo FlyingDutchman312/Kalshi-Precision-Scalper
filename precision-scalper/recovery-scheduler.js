@@ -9,7 +9,7 @@ function createRecoveryScheduler({reader,lanes,marketStatus=null,now=Date.now, m
   // during healthy coverage, or after the configured starvation threshold to prevent indefinite starvation.
   const last=Date.parse(state.lastRunAt);if(Number.isFinite(last)&&now()-last<minimumGapMs)return;
   if(marketStatus){const m=marketStatus(),r=reader.status();const due=Number.isFinite(last)?now()-last>=maxWaitMs:state.marketPrioritySkips>=6;
-   if(protectLive&&(m.known<6||m.busy||!m.lastSuccessfulMarketAt||now()-Date.parse(m.lastSuccessfulMarketAt)>12000)){state.protectedLiveSkips++;return;}
+   if(protectLive&&(m.freshKnown!==6||m.busy||!m.lastSuccessfulMarketAt||now()-Date.parse(m.lastSuccessfulMarketAt)>12000)){state.protectedLiveSkips++;return;}
    if(r.inFlight>0||(!due&&(m.known<6||m.busy||!m.lastSuccessfulMarketAt||now()-Date.parse(m.lastSuccessfulMarketAt)>12000))){state.marketPrioritySkips++;return;}}
   busy=true;const lane=lanes[turn++%lanes.length];state.lastLane=lane.name;state.lastRunAt=new Date(now()).toISOString();state.runs++;
   try{await lane.run();state.lastError=null;}catch(e){state.lastError=e?.code==='KALSHI_RATE_LIMIT'?'shared_cooldown':'recovery_lane_failed';}
