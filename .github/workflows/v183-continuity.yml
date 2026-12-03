@@ -1,0 +1,20 @@
+name: V1.8.3 provider continuity
+on:
+  push:
+    branches: ['research/v1.8.3-provider-continuity']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: precision-scalper
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test provider-continuity.test.js
+      - run: npm test
