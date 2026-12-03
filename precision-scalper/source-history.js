@@ -11,6 +11,13 @@ function createSourceHistory({maxAgeMs=190000,maxSources=8,maxSamples=512}={}){
   if(!rows.some(x=>x.at===tick.at))rows.push({...tick});
   rows.sort((a,b)=>a.at-b.at);const bounded=rows.slice(-maxSamples);sources.set(tick.source,bounded);return bounded.slice();
  }
- return {ingest};
+ function ready(asset,tick,now){
+ if(!tick||tick.at>now||now-tick.at>12000)return false;
+ const rows=(assets.get(asset)?.get(tick.source)||[]).filter(x=>x.at>=now-180000&&x.at<=now);
+ if(rows.length<12||rows.at(-1).at-rows[0].at<60000||now-rows.at(-1).at>12000)return false;
+ let n=0;for(let i=1;i<rows.length;i++){const dt=rows[i].at-rows[i-1].at;if(dt>0&&dt<=12000)n++;}
+ return n>=10;
+ }
+ return {ingest,ready};
 }
 module.exports={createSourceHistory};
