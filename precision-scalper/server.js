@@ -11,7 +11,7 @@ async function researchInventory(){
 }
 const get=(p,opts)=>kalshiReader.get(p,opts);
 // Low-priority metadata only; shared reader enforces global request pacing.
-const feeReader184=require('./fee-research-v184').createFeeReader({get:async p=>{const s=kalshiReader.status();if(s.inFlight>0||Date.parse(s.cooldownUntil)>Date.now()||Date.parse(s.nextRequestAt)>Date.now())throw Error('Shared reader unavailable');return get(p);},write:row=>db('?on_conflict=series,checked_at','POST',row,'precision_scalper_fee_v184')});
+const feeReader184=require('./fee-research-v184').createFeeReader({canRead:()=>{const s=kalshiReader.status();return !s.inFlight&& !s.queued&&!(Date.parse(s.cooldownUntil)>Date.now())&&!(Date.parse(s.nextRequestAt)>Date.now());},get:async p=>{const s=kalshiReader.status();if(s.inFlight>0||Date.parse(s.cooldownUntil)>Date.now()||Date.parse(s.nextRequestAt)>Date.now())throw Error('Shared reader unavailable');return get(p);},write:row=>db('?on_conflict=series,checked_at','POST',row,'precision_scalper_fee_v184')});
 function refreshFee184(){if(configured&&process.env.SCALPER_V184_FEE_READ==='true')void feeReader184.refresh();}
 setInterval(refreshFee184,60000);
 
