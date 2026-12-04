@@ -32,12 +32,12 @@ function takerScenario(p,quantity,fee,precision='direct'){
  const total=Math.ceil((revenue+model)/grid)*grid;
  return {fee:(total-revenue)/1e6,tradeFee:model/1e6,total:total/1e6,precision,scenarioOnly:true,qualificationAllowed:false};
 }
-function createFeeReader({get,now=Date.now,interval=600000}){
+function createFeeReader({get,write=null,now=Date.now,interval=600000}){
  let turn=0,busy=false,last=-Infinity;const state={};
  async function refresh(){
  if(busy||now()-last<interval)return false;busy=true;last=now();
  const symbol=assets[turn++%assets.length],series='KX'+symbol+'15M';
- try{const snapshot=parseSeries(symbol,await get('/series/'+series),now());state[symbol]={snapshot,error:null,qualificationAllowed:false};return true;}
+ try{const snapshot=parseSeries(symbol,await get('/series/'+series),now());state[symbol]={snapshot,error:null,persisted:false,persistenceError:null,qualificationAllowed:false};if(write){try{await write({...snapshot,checked_at:new Date(snapshot.checked_at).toISOString()});state[symbol].persisted=true;}catch{state[symbol].persistenceError='Fee snapshot persistence failed';return false;}}return true;}
  catch{state[symbol]={...state[symbol],error:'Fee metadata unavailable',qualificationAllowed:false};return false;}
  finally{busy=false;}
  }
