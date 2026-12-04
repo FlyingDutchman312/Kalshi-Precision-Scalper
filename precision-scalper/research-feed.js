@@ -22,7 +22,9 @@ function createMarketFeed({get,readerStatus=()=>({}),now=Date.now,onMarket,onErr
    // At slow pacing, use two batch refresh turns for every missing-series discovery.
 // Keep discovery bounded and fair, and never bypass shared pacing/cooldown.
 const slow=(reader.adaptiveIntervalMs||0)>12000;
-const discoverFirst=missingDue&&(!known.size||(slow?batchesSinceDiscovery>=2:preferDiscovery));
+// Protect final 210 seconds for known markets, but allow discovery after at most three batches.
+const finalWindow=[...known.values()].some(m=>{const left=Date.parse(m.close_time)-at;return left>0&&left<=210000;});
+const discoverFirst=missingDue&&(!known.size||(finalWindow?batchesSinceDiscovery>=3:slow?batchesSinceDiscovery>=2:preferDiscovery));
    if(known.size&&!discoverFirst){
     preferDiscovery=true;batchesSinceDiscovery++;
     const requested=new Map(known);
