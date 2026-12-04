@@ -2,17 +2,17 @@
 const {symbols}=require('./core');
 const {TABLE,checkpoints}=require('./research-v17');
 const CAP=500;
-function summarize(rows,symbol,now){
+function summarize(rows,symbol,now,points=checkpoints){
  const groups=new Map();let invalid=0;
  for(const r of rows){const c=Date.parse(r.close_at),o=Date.parse(r.observed_at);
- if(r.symbol!==symbol||!/^KX(?:BTC|ETH|SOL|XRP|BNB|DOGE)15M-[A-Z0-9-]+$/.test(r.ticker)||!r.ticker.startsWith('KX'+symbol+'15M-')||!Number.isFinite(c)||!Number.isFinite(o)||o>=c||o>now||!checkpoints.includes(r.checkpoint)){invalid++;continue;}
+ if(r.symbol!==symbol||!/^KX(?:BTC|ETH|SOL|XRP|BNB|DOGE)15M-[A-Z0-9-]+$/.test(r.ticker)||!r.ticker.startsWith('KX'+symbol+'15M-')||!Number.isFinite(c)||!Number.isFinite(o)||o>=c||o>now||!points.includes(r.checkpoint)){invalid++;continue;}
  let g=groups.get(r.ticker);if(!g){g={close:c,points:new Set(),conflict:false};groups.set(r.ticker,g);}
  if(g.close!==c||g.points.has(r.checkpoint))g.conflict=true;g.points.add(r.checkpoint);
  }
  let conflicts=0;const closed=new Map();for(const [t,g] of groups){if(g.conflict){conflicts++;continue;}if(g.close<=now-120000)closed.set(t,g);}
  return {closed,invalid,conflicts};
 }
-function createExpandedRecovery({db,durable,reader,now=Date.now,maxMarkets=4,table=TABLE,assets=symbols}){
+function createExpandedRecovery({db,durable,reader,now=Date.now,maxMarkets=4,table=TABLE,assets=symbols,points=checkpoints}){
  let busy=false,turn=0;const attempted=new Map();let state={researchOnly:true,ordersEnabled:false,at:null};
  async function refresh(){
  if(busy)return;busy=true;const asOf=now(),byAsset={},queues=new Map();let checked=0,recovered=0,error=null,rateLimited=false;
@@ -20,11 +20,11 @@ function createExpandedRecovery({db,durable,reader,now=Date.now,maxMarkets=4,tab
  for(const s of assets){
  const rows=await db('?select=ticker,symbol,checkpoint,close_at,observed_at&symbol=eq.'+s+'&close_at=lt.'+encodeURIComponent(new Date(asOf-120000).toISOString())+'&order=close_at.desc,ticker.asc,checkpoint.asc&limit='+CAP,'GET',null,table);
  if(!Array.isArray(rows)||rows.length>CAP)throw Error('Invalid inventory');
- const {closed,invalid,conflicts}=summarize(rows,s,asOf);
+ const {closed,invalid,conflicts}=summarize(rows,s,asOf,points);
  const restored=await durable.restore(new Map([...closed].map(([t,g])=>[t,g.close])),asOf);
  const missing=[];let matched=0,captured=0,matchedRows=0;
  for(const [t,g] of closed){captured+=g.points.size;if(restored.has(t)){matched++;matchedRows+=g.points.size;}else missing.push({t,...g});}
- byAsset[s]={closedObservedMarkets:closed.size,capturedCheckpoints:captured,nominalCheckpoints:closed.size*checkpoints.length,matchedMarkets:matched,matchedRows,missingMarkets:missing.length,invalid,conflicts,capped:rows.length===CAP};
+ byAsset[s]={closedObservedMarkets:closed.size,capturedCheckpoints:captured,nominalCheckpoints:closed.size*points.length,matchedMarkets:matched,matchedRows,missingMarkets:missing.length,invalid,conflicts,capped:rows.length===CAP};
  missing.sort((a,b)=>(attempted.get(a.t)||0)-(attempted.get(b.t)||0)||a.close-b.close);queues.set(s,missing);
  }
  const active=new Set([...queues.values()].flat().map(x=>x.t));for(const t of attempted.keys())if(!active.has(t))attempted.delete(t);

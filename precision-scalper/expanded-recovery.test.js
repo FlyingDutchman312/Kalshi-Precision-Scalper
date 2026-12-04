@@ -14,3 +14,14 @@ function harness({cooldown=false,limited=false,stored=false}={}){
 test('bounded recovery rotates and counts rows without writing observations',async()=>{const h=harness();const s=await h.svc.refresh();await h.svc.refresh();assert.equal(s.checked,2);assert.equal(s.recovered,2);assert.equal(s.byAsset.BTC.nominalCheckpoints,23);assert.equal(s.byAsset.BTC.matchedRows,2);assert.deepEqual(h.verified,['KXBTC15M-TEST','KXETH15M-TEST','KXSOL15M-TEST','KXXRP15M-TEST']);assert.equal(s.ordersEnabled,false);});
 test('stored evidence requires no new reads',async()=>{const h=harness({stored:true});const s=await h.svc.refresh();assert.equal(s.checked,0);assert.equal(s.byAsset.BTC.matchedMarkets,1);});
 test('cooldown and upstream 429 halt recovery',async()=>{for(const cfg of [{cooldown:true},{limited:true}]){const h=harness(cfg);const s=await h.svc.refresh();assert.equal(s.rateLimited,true);assert.equal(h.verified.length,cfg.cooldown?0:1);}});
+
+test('V184 recovery accepts all 70 checkpoints without changing legacy schedules',async()=>{
+ const points=require('./research-v184c').checkpoints,verified=[];
+ const svc=createExpandedRecovery({db:async(q,method,body,table)=>{assert.equal(method,'GET');assert.equal(table,'precision_scalper_research_v184c');return points.map(cp=>row('BTC',cp));},durable:{restore:async()=>new Map(),verify:async(t,c)=>{verified.push(t);return {ticker:t,result:'yes',close_at:iso(c)};}},reader:{status:()=>({})},now:()=>now,assets:['BTC'],points,table:'precision_scalper_research_v184c',maxMarkets:1});
+ const s=await svc.refresh();assert.equal(s.byAsset.BTC.nominalCheckpoints,70);assert.equal(s.byAsset.BTC.matchedRows,70);assert.equal(s.recovered,1);assert.equal(verified.length,1);assert.equal(s.ordersEnabled,false);
+ assert.equal(summarize([row('BTC',3)],'BTC',now).invalid,1);
+});
+test('V184 rejects conflicting close timestamps and post-close rows',()=>{
+ const points=require('./research-v184c').checkpoints;
+ const s=summarize([row('BTC',210),row('BTC',207,{close_at:iso(close+1)}),row('BTC',3,{observed_at:iso(close)})],'BTC',now,points);assert.equal(s.closed.size,0);assert.equal(s.conflicts,1);assert.equal(s.invalid,1);
+});
