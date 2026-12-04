@@ -1,0 +1,12 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {parseSeries,parseChanges,seriesAt,takerScenario,createFeeReader}=require('./fee-research-v184');
+const now=Date.parse('2026-12-04T18:00:00Z');
+const meta={ticker:'KXBTC15M',fee_type:'quadratic',fee_multiplier:1};
+const snapshot=parseSeries('BTC',{series:meta},now);
+test('series identity and fee validation',()=>{assert.equal(snapshot.fee_multiplier,1);assert.throws(()=>parseSeries('ETH',{series:meta},now));assert.throws(()=>parseSeries('BTC',{series:{...meta,fee_multiplier:-1}},now));});
+test('single-fill direct and indirect rounding',()=>{assert.equal(takerScenario(.8,1,meta).fee,.0112);assert.equal(takerScenario(.8,1,meta,'non_direct').fee,.02);assert.equal(takerScenario(.95,1,meta).fee,.0034);assert.equal(takerScenario(.95,10,meta).fee,.0333);assert.equal(takerScenario(.95,1,meta).qualificationAllowed,false);});
+test('reject invalid prices, quantities and unknown fee',()=>{for(const p of [0,1,NaN,.950001])assert.equal(takerScenario(p,1,meta),null);assert.equal(takerScenario(.9,1.5,meta),null);assert.equal(takerScenario(.9,1,null),null);});
+test('historical fee resolution fails closed without evidence',()=>{assert.equal(seriesAt(snapshot,[],now-1),null);assert.equal(seriesAt(snapshot,[],now+1),null);const changes=parseChanges(meta.ticker,{series_fee_change_arr:[{series_ticker:meta.ticker,fee_type:'quadratic',fee_multiplier:1,scheduled_ts:'2026-11-01T00:00:00Z'}]});assert.equal(seriesAt(snapshot,changes,now-1).fee_multiplier,1);assert.equal(seriesAt(snapshot,changes,Date.parse('2026-10-01T00:00:00Z')),null);assert.equal(seriesAt({...snapshot,fee_multiplier:2},changes,now),null);});
+test('conflicting history rejected',()=>{const x={series_ticker:meta.ticker,fee_type:'quadratic',fee_multiplier:1,scheduled_ts:'2026-11-01T00:00:00Z'};assert.throws(()=>parseChanges(meta.ticker,{series_fee_change_arr:[x,x]}));});
+test('reader respects bounded cadence and never qualifies',async()=>{let t=now,n=0;const r=createFeeReader({now:()=>t,get:async()=>{n++;return {series:meta}}});assert.equal(await r.refresh(),true);assert.equal(await r.refresh(),false);t+=600000;assert.equal(await r.refresh(),false);assert.equal(n,2);assert.equal(r.status().assets.BTC.qualificationAllowed,false);assert.equal(r.status().ordersEnabled,false);});
