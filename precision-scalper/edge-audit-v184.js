@@ -2,7 +2,7 @@
 // Research only. Never emits orders or changes existing strategies.
 const {fee,wilson}=require('./settlement-audit-v182');
 const {checkpoint}=require('./research-v17');
-const thresholds=Object.freeze([.90,.95,.97,.99]);
+const thresholds=Object.freeze(Array.from({length:20},(_,i)=>(80+i)/100));
 const assets=['BTC','ETH','SOL','XRP','BNB','DOGE'];
 function economics(p,ask,slippage){
  if(![p,ask,slippage].every(Number.isFinite)||p<0||p>1||ask<=0||slippage<0||ask+slippage>=1)return null;
