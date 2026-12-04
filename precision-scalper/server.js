@@ -11,8 +11,8 @@ async function researchInventory(){
 }
 const get=(p,opts)=>kalshiReader.get(p,opts);
 // Low-priority metadata only; shared reader enforces global request pacing.
-const feeReader184=require('./fee-research-v184').createFeeReader({get:async p=>{const s=kalshiReader.status();if(s.inFlight>0||Date.parse(s.cooldownUntil)>Date.now()||Date.parse(s.nextRequestAt)>Date.now())throw Error('Shared reader unavailable');return get(p);}});
-function refreshFee184(){if(process.env.SCALPER_V184_FEE_READ==='true')void feeReader184.refresh();}
+const feeReader184=require('./fee-research-v184').createFeeReader({get:async p=>{const s=kalshiReader.status();if(s.inFlight>0||Date.parse(s.cooldownUntil)>Date.now()||Date.parse(s.nextRequestAt)>Date.now())throw Error('Shared reader unavailable');return get(p);},write:row=>db('?on_conflict=series,checked_at','POST',row,'precision_scalper_fee_v184')});
+function refreshFee184(){if(configured&&process.env.SCALPER_V184_FEE_READ==='true')void feeReader184.refresh();}
 setInterval(refreshFee184,60000);
 
 const saved=new Map();const pendingWrites=new Set();async function insertOnce(p,body,table='precision_scalper_observations'){const rows=Array.isArray(body)?body:[body];const now=Date.now();for(const [k,expiry] of saved)if(expiry<now)saved.delete(k);const keys=r=>JSON.stringify([table,r.ticker,r.checkpoint??null,r.strategy??null]);const fresh=rows.filter(r=>!saved.has(keys(r))&&!pendingWrites.has(keys(r)));if(!fresh.length)return;for(const r of fresh)pendingWrites.add(keys(r));try{await db(p,'POST',Array.isArray(body)?fresh:fresh[0],table);for(const r of fresh)saved.set(keys(r),Math.max(now,Date.parse(r.close_at)||now)+3600000);}finally{for(const r of fresh)pendingWrites.delete(keys(r));}}
