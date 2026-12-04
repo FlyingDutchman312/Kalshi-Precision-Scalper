@@ -9,6 +9,10 @@ const edges=Object.freeze([.01,.02,.03,.04,.05]);
 function compare(rows,evidence,feeAt,asOf,precision='non_direct'){
  if(!Array.isArray(rows)||rows.length>100000||!(evidence instanceof Map)||typeof feeAt!=='function'||!Number.isFinite(asOf)||!['direct','non_direct'].includes(precision))throw Error('Invalid research inputs');
  const cells=[],coverage={};
+ // Register the full search family, including empty cells; do not infer independence.
+ const identities=new Set(rows.filter(r=>assets.includes(r.symbol)&&typeof r.model==='string'&&typeof r.source==='string').map(r=>JSON.stringify([r.symbol,r.model,r.source])));
+ const familySize=Math.max(1,identities.size*thresholds.length*edges.length*(checkpoints.length+1)*3);
+ const alphaPerComparison=.05/familySize;
  for(const symbol of assets){
  const byMarket=new Map(),keys=new Set();let invalid=0,missingFee=0,duplicate=0;
  for(const r of rows){
@@ -43,8 +47,8 @@ function compare(rows,evidence,feeAt,asOf,precision='non_direct'){
  }
  }
  coverage[symbol]={uniqueMarkets:markets.length,development:markets.filter(x=>x.market.close<cut).length,holdout:markets.filter(x=>x.market.close>=cut).length,missingFee,invalid,duplicate};
- for(const a of accum.values())cells.push({symbol,model:a.model,source:a.source,split:a.split,threshold:a.threshold,minimumStressedEdge:a.edge,checkpoint:a.cp||null,uniqueMarkets:a.n,wins:a.w,winInterval:wilson(a.w,a.n),observationDays:a.days.size,meanNet:a.net.map(x=>x/a.n),repeatedQuoteEntries:a.repeated,sampleSufficient:a.n>=100&&a.days.size>=14,qualified:false});
+ for(const a of accum.values())cells.push({symbol,model:a.model,source:a.source,split:a.split,threshold:a.threshold,minimumStressedEdge:a.edge,checkpoint:a.cp||null,uniqueMarkets:a.n,wins:a.w,winInterval:wilson(a.w,a.n),observationDays:a.days.size,meanNet:a.net.map(x=>x/a.n),repeatedQuoteEntries:a.repeated,sampleSufficient:a.n>=100&&a.days.size>=14,multiplicity:{method:'bonferroni_budget',familySize,alphaPerComparison,adjustedInferenceAvailable:false},qualified:false});
  }
- return {researchOnly:true,ordersEnabled:false,promotionEnabled:false,scenarioOnly:true,precision,slippage:[0,.01,.02],coverage,cells};
+ return {researchOnly:true,ordersEnabled:false,promotionEnabled:false,scenarioOnly:true,multiplicity:{familySize,alphaPerComparison,adjustedInferenceAvailable:false,forwardValidationRequired:true},precision,slippage:[0,.01,.02],coverage,cells};
 }
 module.exports={compare,thresholds,edges};
