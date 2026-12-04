@@ -24,10 +24,10 @@ function compare(rows,evidence,feeAt,asOf,precision='non_direct'){
  if(fills.some(x=>!x)){invalid++;continue;}
  m.rows.push({o,cp:r.checkpoint,p,edge:p-fills[2].total,win,net:fills.map(x=>win-x.total),repeatedQuote:r.repeated_quote===true});
  }
- const markets=[...byMarket.entries()].sort((a,b)=>a[1].close-b[1].close||a[0].localeCompare(b[0]));
- const cut=markets[Math.floor(markets.length*.7)]?.[1]??Infinity;
+ const markets=Array.from(byMarket,([ticker,market])=>({ticker,market})).sort((a,b)=>a.market.close-b.market.close||a.ticker.localeCompare(b.ticker));
+ const cut=markets[Math.floor(markets.length*.7)]?.market??Infinity;
  const accum=new Map();
- for(const [,m] of markets){
+ for(const {market:m} of markets){
  const split=m.close<cut?'development':'holdout';
  const selected=new Set();
  for(const x of m.rows.sort((a,b)=>a.o-b.o||b.cp-a.cp)){
@@ -41,7 +41,7 @@ function compare(rows,evidence,feeAt,asOf,precision='non_direct'){
  }}
  }
  }
- coverage[symbol]={uniqueMarkets:markets.length,development:markets.filter(x=>x[1].close<cut).length,holdout:markets.filter(x=>x[1].close>=cut).length,missingFee,invalid,duplicate};
+ coverage[symbol]={uniqueMarkets:markets.length,development:markets.filter(x=>x.market.close<cut).length,holdout:markets.filter(x=>x.market.close>=cut).length,missingFee,invalid,duplicate};
  for(const a of accum.values())cells.push({symbol,split:a.split,threshold:a.threshold,minimumStressedEdge:a.edge,checkpoint:a.cp||null,uniqueMarkets:a.n,wins:a.w,winInterval:wilson(a.w,a.n),observationDays:a.days.size,meanNet:a.net.map(x=>x/a.n),repeatedQuoteEntries:a.repeated,sampleSufficient:a.n>=100&&a.days.size>=14,qualified:false});
  }
  return {researchOnly:true,ordersEnabled:false,promotionEnabled:false,scenarioOnly:true,precision,slippage:[0,.01,.02],coverage,cells};
