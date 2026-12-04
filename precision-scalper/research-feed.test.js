@@ -36,3 +36,5 @@ test('incomplete market inventory gets a discovery-first cycle',async()=>{
  for(let i=0;i<7;i++)await f.refresh();assert.equal(paths.length,7);
  assert.ok(paths.some(p=>p.includes('KXETH15M')));assert.equal(f.status().known,1);
 });
+
+test('final window prefers three batch turns but preserves missing-series discovery',async()=>{const paths=[];const market={...m('BTC'),close_time:new Date(now+180000).toISOString()};const f=createMarketFeed({now:()=>now,get:async p=>{paths.push(p);return {markets:p.includes('tickers=')||p.includes('series_ticker=KXBTC15M')?[market]:[]};},onMarket:()=>{},onError:()=>{}});for(let i=0;i<5;i++)await f.refresh();assert.ok(paths[0].includes('series_ticker=KXBTC15M'));assert.ok(paths.slice(1,4).every(p=>p.includes('tickers=')));assert.ok(paths[4].includes('series_ticker=KXETH15M'));});
