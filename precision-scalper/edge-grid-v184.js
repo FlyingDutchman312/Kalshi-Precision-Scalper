@@ -25,7 +25,8 @@ function compare(rows,evidence,feeAt,asOf,precision='non_direct'){
  m.rows.push({o,cp:r.checkpoint,p,edge:p-fills[2].total,win,net:fills.map(x=>win-x.total),repeatedQuote:r.repeated_quote===true});
  }
  const markets=Array.from(byMarket,([ticker,market])=>({ticker,market})).sort((a,b)=>a.market.close-b.market.close||a.ticker.localeCompare(b.ticker));
- const cut=markets[Math.floor(markets.length*.7)]?.market??Infinity;
+ const cut=markets[Math.floor(markets.length*.7)]?.market.close??Infinity;
+ if(markets.length&&!Number.isFinite(cut))throw Error('Invalid chronological boundary');
  const accum=new Map();
  for(const {market:m} of markets){
  const split=m.close<cut?'development':'holdout';
