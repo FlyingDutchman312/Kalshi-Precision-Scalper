@@ -21,3 +21,28 @@ jobs:
       - run: npm test
       - run: node --check server.js && node --check research-v184c.js && node --check edge-audit-v184.js
       - run: node -e "const c=require('./research-v184c');if(c.checkpoints.length!==70)process.exit(1);console.log('V184_CHECKPOINT_SMOKE_OK')"
+      - name: Container runtime smoke (isolated network, no credentials)
+        run: |
+          docker run --rm --network none -v "$PWD:/app:ro" -w /app node:22-bookworm-slim sh -c '
+            node server.js > /tmp/server.log 2>&1 &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true; cat /tmp/server.log" EXIT
+            node -e "
+              (async()=>{
+                for(let i=0;i<40;i++){
+                  try {const r=await fetch(\"http://127.0.0.1:3000/api/health\");if(r.ok)break;}catch{}
+                  await new Promise(r=>setTimeout(r,250));
+                }
+                const assert=require(\"node:assert/strict\");
+                const get=async p=>{const r=await fetch(\"http://127.0.0.1:3000\"+p);assert.equal(r.status,200);return r;};
+                const h=await (await get(\"/api/health\")).json();
+                assert.equal(h.researchOnly,true);assert.equal(h.ordersEnabled,false);assert.equal(h.configured,false);
+                assert.equal(h.research184c.enabled,false);assert.equal(h.feeResearch184.enabled,false);assert.equal(h.researchTradeHistory.enabled,false);
+                const a=await (await get(\"/api/research-v184\")).json();assert.equal(a.enabled,false);assert.equal(a.promotionEnabled,false);
+                assert.match(await (await get(\"/research-v184\")).text(),/V1.8.4 Research Monitor/);
+                assert.match(await (await get(\"/\")).text(),/research-v184/);
+                const r=await fetch(\"http://127.0.0.1:3000/api/research-v184\",{method:\"POST\"});assert.equal(r.status,405);
+                console.log(\"V184_RUNTIME_SMOKE_OK\");
+              })().catch(e=>{console.error(e);process.exit(1)})
+            "
+          '
