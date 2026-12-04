@@ -6,11 +6,11 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
   intervalMs=1000, maxIntervalMs=8000, backoffBaseMs=10000, backoffMaxMs=120000, coordinatedPacing=false}={}) {
   const base='https://external-api.kalshi.com/trade-api/v2';
   const pending=new Map(), cache=new Map(), queue=[];
-  const counters={requests:0,rateLimited:0,cacheHits:0,coalesced:0,deferred:0,expired:0,discovery:0,quotes:0,settlement:0};
+  const counters={requests:0,rateLimited:0,cacheHits:0,coalesced:0,deferred:0,expired:0,discovery:0,quotes:0,settlement:0,feeMetadata:0};
   let running=false, nextRequestAt=0, blockedUntil=0, strikes=0;
   let lastRateLimitAt=null, lastSuccessAt=null;
   let adaptiveIntervalMs=intervalMs, successes=0, pacingRecoveries=0;
-  let cooldownReason=null;
+  let cooldownReason=null,lastFeeRequestAt=-Infinity;
   function limited() {
     const e=new Error('Kalshi HTTP 429; shared backoff active');
     e.code='KALSHI_RATE_LIMIT';e.retryAt=new Date(blockedUntil).toISOString();return e;
@@ -22,11 +22,14 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
         // Select the next job after pacing, so newly queued live work can take priority.
         const wait=Math.max(0,nextRequestAt-now());
         if(now()>=blockedUntil&&wait)await sleep(wait);
-        queue.sort((a,b)=>a.priority-b.priority||a.created-b.created);
+        // At most one metadata slot per ten minutes, using the same pacing and cooldown.
+        const reserved=queue.find(j=>j.kind==='feeMetadata'&&now()-j.created>=60000&&now()-lastFeeRequestAt>=600000);
+        queue.sort((a,b)=>(a===reserved?-1:b===reserved?1:a.priority-b.priority||a.created-b.created));
         const job=queue.shift();
         try {
           if(now()<blockedUntil){counters.deferred++;throw limited();}
           if(now()-job.created>job.maxQueueMs){counters.expired++;throw Error('Kalshi read expired in queue');}
+          if(job.kind==='feeMetadata'){if(now()-lastFeeRequestAt<600000)throw Error('Fee slot not due');lastFeeRequestAt=now();}
           nextRequestAt=now()+adaptiveIntervalMs;counters.requests++;counters[job.kind]++;
           const response=await fetchImpl(base+job.path,{
             headers:{Accept:'application/json','User-Agent':'PrecisionScalperResearch/1.4.1'},
@@ -63,7 +66,8 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
     } finally {running=false;}
   }
   function get(path, {independent=false}={}) {
-    if(typeof path!=='string'||(!/^\/markets(?:\?|\/)[A-Za-z0-9%_=&,.-]+$/.test(path) && !/^\/historical\/markets\/KX[A-Z0-9-]+$/.test(path)))
+    const fee=typeof path==='string'&&/^\/series\/KX(?:BTC|ETH|SOL|XRP|BNB|DOGE)15M$/.test(path);
+    if(typeof path!=='string'||(!fee&&!/^\/markets(?:\?|\/)[A-Za-z0-9%_=&,.-]+$/.test(path) && !/^\/historical\/markets\/KX[A-Z0-9-]+$/.test(path)))
       return Promise.reject(Error('Only public market GET paths are allowed'));
     for(const [key,value] of cache)if(value.expires<=now())cache.delete(key);
     const hit=independent?null:cache.get(path);
@@ -72,11 +76,11 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
     if(now()<blockedUntil){counters.deferred++;return Promise.reject(limited());}
     if(queue.length>=80)return Promise.reject(Error('Kalshi read queue full'));
     const detail=!path.startsWith('/markets?');
-    const kind=detail?'settlement':path.includes('series_ticker=')?'discovery':'quotes';
+    const kind=fee?'feeMetadata':detail?'settlement':path.includes('series_ticker=')?'discovery':'quotes';
     const promise=new Promise((resolve,reject)=>queue.push({path,resolve,reject,
-      created:now(),kind,priority:detail?2:kind==='discovery'?1:0,maxQueueMs:detail?60000:Math.max(12000,maxIntervalMs+8000),
+      created:now(),kind,priority:fee?3:detail?2:kind==='discovery'?1:0,maxQueueMs:fee?180000:detail?60000:Math.max(12000,maxIntervalMs+8000),
       // Live quotes are never served from a cache. Settlement details may be shared.
-      cacheMs:detail?60000:0}));
+      cacheMs:fee?0:detail?60000:0}));
     pending.set(path,promise);void drain();return promise;
   }
   function status(){return {...counters,queued:queue.length,inFlight:pending.size,
