@@ -1,0 +1,23 @@
+name: V1.8.4 research regression
+on:
+  push:
+    branches: [research/v1.8.4b]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: precision-scalper
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --ignore-scripts
+      - run: npm test
+      - run: node --check server.js && node --check research-v184c.js && node --check edge-audit-v184.js
+      - run: node -e "const c=require('./research-v184c');if(c.checkpoints.length!==70)process.exit(1);console.log('V184_CHECKPOINT_SMOKE_OK')"
