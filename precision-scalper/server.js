@@ -87,9 +87,10 @@ if(configured){setTimeout(()=>void audit182.refresh(),60000);setInterval(()=>voi
 if(configured){void matrix.refresh();setInterval(matrix.refresh,300000);}
 const probabilityRecovery=require('./probability-recovery').createProbabilityRecovery({db,durable,reader:kalshiReader,maxMarkets:1});
 const recoveryProgress=process.env.SCALPER_V185_RECOVERY==='true'?require('./recovery-progress').createProgress({db}):null;
-const expandedRecovery=require('./expanded-recovery').createExpandedRecovery({db,durable,reader:kalshiReader,progress:recoveryProgress,maxMarkets:1});
-const quoteRecovery=require('./expanded-recovery').createExpandedRecovery({db,durable,reader:kalshiReader,progress:recoveryProgress,table:'precision_scalper_quote_v175',assets:['BNB','DOGE'],maxMarkets:1});
-const checkpointRecovery184=require('./expanded-recovery').createExpandedRecovery({db,durable,reader:kalshiReader,progress:recoveryProgress,table:'precision_scalper_research_v184c',points:require('./research-v184c').checkpoints,maxMarkets:1});
+const recoveryRetryQueue=recoveryProgress?require('./recovery-retry-queue').createRetryQueue({db}):null;
+const expandedRecovery=require('./expanded-recovery').createExpandedRecovery({db,durable,reader:kalshiReader,progress:recoveryProgress,retryQueue:recoveryRetryQueue,maxMarkets:1});
+const quoteRecovery=require('./expanded-recovery').createExpandedRecovery({db,durable,reader:kalshiReader,progress:recoveryProgress,retryQueue:recoveryRetryQueue,table:'precision_scalper_quote_v175',assets:['BNB','DOGE'],maxMarkets:1});
+const checkpointRecovery184=require('./expanded-recovery').createExpandedRecovery({db,durable,reader:kalshiReader,progress:recoveryProgress,retryQueue:recoveryRetryQueue,table:'precision_scalper_research_v184c',points:require('./research-v184c').checkpoints,maxMarkets:1});
 const qualification = require('./qualification').createQualification({ db, get, table: strategyTable, durable });
 let recoveryBusy=false;
 const scheduler=require('./recovery-scheduler').createRecoveryScheduler({minimumGapMs:60000,maxWaitMs:300000,protectLive:true,boundedRecovery:true,reader:kalshiReader,marketStatus:marketFeed.status,lanes:[
