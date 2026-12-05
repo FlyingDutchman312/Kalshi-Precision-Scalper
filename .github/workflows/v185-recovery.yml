@@ -1,7 +1,7 @@
 name: V1.8.5 recovery regression
 on:
   push:
-    branches: [research/v1.8.5]
+    branches: [research/v1.8.5, research/v1.8.5.1]
   pull_request:
     branches: [main]
 permissions:

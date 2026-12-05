@@ -66,3 +66,14 @@ test('adaptive pacing slows after 429 and recovers only after sustained success'
 
 test('six allowlisted series use shared pacing and strict fee budget',async()=>{const {reader,calls,advance}=harness();await reader.get('/series/KXBTC15M');assert.equal(reader.status().feeMetadata,1);await assert.rejects(reader.get('/series/KXETH15M'),/Fee slot not due/);await assert.rejects(reader.get('/series/KXGOLD15M'));await assert.rejects(reader.get('/series/KXBTC15M?x=1'));await reader.get('/markets?status=open');assert.equal(calls.length,2);assert.ok(calls[1].at-calls[0].at>=1000);advance(600000);await reader.get('/series/KXETH15M');assert.equal(reader.status().feeMetadata,2);});
 test('series endpoint respects shared cooldown',async()=>{const {reader,calls}=harness([{status:429}]);await assert.rejects(reader.get('/markets?status=open'));await assert.rejects(reader.get('/series/KXBTC15M'),{code:'KALSHI_RATE_LIMIT'});assert.equal(calls.length,1);});
+
+test('aged settlement receives a bounded slot while live requests continue',async()=>{
+ let t=1800000000000,release;const calls=[];
+ const reader=createKalshiReader({now:()=>t,sleep:async ms=>{t+=ms;},intervalMs:10000,maxIntervalMs:30000,coordinatedPacing:true,
+ fetchImpl:async url=>{calls.push({path:url.split('/v2')[1],at:t});if(calls.length===1)await new Promise(r=>release=r);return {ok:true,status:200,json:async()=>({markets:[]})};}});
+ const jobs=[reader.get('/markets?status=open'),reader.get('/markets/KXBTC15M-A'),reader.get('/markets/KXBTC15M-B'),reader.get('/markets?status=closed'),reader.get('/markets?status=active')];
+ release();await Promise.all(jobs);
+ assert.deepEqual(calls.map(c=>c.path),['/markets?status=open','/markets/KXBTC15M-A','/markets?status=closed','/markets?status=active','/markets/KXBTC15M-B']);
+ assert.equal(reader.status().fairSettlementSlots,1);
+ assert.ok(calls.slice(1).every((c,i)=>c.at-calls[i].at>=10000));
+});
