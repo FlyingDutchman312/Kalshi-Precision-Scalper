@@ -18,8 +18,7 @@ create table if not exists public.precision_scalper_retry_v185 (
  attempts integer not null default 0 check (attempts between 0 and 1000000),
  resolved_at timestamptz,
  primary key (inventory,symbol,ticker),
- check (ticker ~ ('^KX'||symbol||'15M-[A-Z0-9-]+
-))
+ check (ticker ~ ('^KX'||symbol||'15M-[A-Z0-9-]+$'))
 );
 create index if not exists precision_scalper_retry_v185_due on public.precision_scalper_retry_v185(inventory,symbol,next_retry_at,ticker) where resolved_at is null;
 alter table public.precision_scalper_retry_v185 enable row level security;
