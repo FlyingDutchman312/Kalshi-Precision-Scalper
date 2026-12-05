@@ -13,7 +13,7 @@ function createRecoveryScheduler({reader,lanes,marketStatus=null,now=Date.now, m
    if(boundedRecovery){
     const overdue=now()-waitingSince>=maxWaitMs;
     const pacing=m.busy||r.inFlight>0||Date.parse(r.nextRequestAt)>now();
-    if(pacing&&(!overdue||(r.queued??0)>1||(r.inFlight??0)>2)){state.pacingSkips++;return;}
+    if(pacing&&(!overdue||!protectLive||!Number.isInteger(r.queued)||r.queued<0||r.queued>1||!Number.isInteger(r.inFlight)||r.inFlight<0||r.inFlight>2)){state.pacingSkips++;return;}
     const liveAt=Date.parse(m.lastSuccessfulMarketAt), readerAt=Date.parse(r.lastSuccessAt);
     if(lastCooldownEnd&&(!Number.isFinite(liveAt)||liveAt<lastCooldownEnd)){state.postCooldownSkips++;return;}
     const healthy=m.freshKnown===6&&Number.isFinite(liveAt)&&now()-liveAt>=0&&now()-liveAt<=12000;
