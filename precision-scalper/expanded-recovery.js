@@ -2,6 +2,7 @@
 const {symbols}=require('./core');
 const {TABLE,checkpoints}=require('./research-v17');
 const CAP=500;
+const {nextAsset}=require('./recovery-fairness');
 const {readInventory}=require('./historical-inventory');
 function summarize(rows,symbol,now,points=checkpoints){
  const groups=new Map();let invalid=0;
@@ -13,10 +14,10 @@ function summarize(rows,symbol,now,points=checkpoints){
  let conflicts=0;const closed=new Map();for(const [t,g] of groups){if(g.conflict){conflicts++;continue;}if(g.close<=now-120000)closed.set(t,g);}
  return {closed,invalid,conflicts};
 }
-function createExpandedRecovery({db,durable,reader,now=Date.now,maxMarkets=4,table=TABLE,assets=symbols,points=checkpoints,progress=null,retryQueue=null}){
+function createExpandedRecovery({db,durable,reader,now=Date.now,maxMarkets=4,table=TABLE,assets=symbols,points=checkpoints,progress=null,retryQueue=null,fairness=null}){
  let busy=false,turn=0;const attempted=new Map();let state={researchOnly:true,ordersEnabled:false,at:null};
  async function refresh(){
- if(busy)return;busy=true;const asOf=now(),byAsset={},queues=new Map();let checked=0,recovered=0,error=null,rateLimited=false;const failures=[];let queuedRecovered=0,reusedRecovered=0,reuseChecked=0;const apiAssets=[];
+ if(busy)return;busy=true;const asOf=now(),byAsset={},queues=new Map();let checked=0,recovered=0,error=null,rateLimited=false;const failures=[];let queuedRecovered=0,reusedRecovered=0,reuseChecked=0;const apiAssets=[];let fairnessSequence=null;
  try{
  for(const s of assets){
  try{
@@ -61,9 +62,12 @@ function createExpandedRecovery({db,durable,reader,now=Date.now,maxMarkets=4,tab
    for(const list of remote.values())list.sort((a,b)=>Date.parse(a.next_retry_at)-Date.parse(b.next_retry_at)||a.ticker.localeCompare(b.ticker));
    // Rotate across assets within each running lane, retaining durable due ordering
    // within an asset. One remote market per admission in production.
+   let cursor=fairness?await fairness.load(table):null;
    for(let i=0;i<maxMarkets;i++){
     if(reader.status().cooldownUntil){rateLimited=true;break;}
-    let r;for(let j=0;j<assets.length;j++){const s=assets[turn++%assets.length];r=remote.get(s)?.shift();if(r)break;}
+    let r;
+    if(fairness){const s=nextAsset(assets,cursor.last_asset,remote);if(!s)break;cursor=await fairness.reserve(table,cursor,s);fairnessSequence=cursor.sequence;r=remote.get(s).shift();}
+    else{for(let j=0;j<assets.length;j++){const s=assets[turn++%assets.length];r=remote.get(s)?.shift();if(r)break;}}
     if(!r)break;
     try{await retryQueue.attempt(r,now());}catch(e){failures.push(r.symbol+': retry reservation failed');continue;}
     checked++;apiAssets.push(r.symbol);
@@ -83,7 +87,7 @@ function createExpandedRecovery({db,durable,reader,now=Date.now,maxMarkets=4,tab
  }
  }
  }catch(e){error='Expanded inventory or evidence unavailable/conflicting';}
- finally{busy=false;state={researchOnly:true,ordersEnabled:false,at:new Date(now()).toISOString(),scope:'Bounded whole-market inventory page per asset; page-local coverage, not full market universe',durableRetries:!!retryQueue,byAsset,checked,recovered,queuedRecovered,reusedRecovered,reuseChecked,apiAssets,error,rateLimited};}
+ finally{busy=false;state={researchOnly:true,ordersEnabled:false,at:new Date(now()).toISOString(),scope:'Bounded whole-market inventory page per asset; page-local coverage, not full market universe',durableRetries:!!retryQueue,byAsset,checked,recovered,queuedRecovered,reusedRecovered,reuseChecked,apiAssets,fairnessSequence,persistentFairness:!!fairness,error,rateLimited};}
  return state;
  }
  return {refresh,status:()=>({...state,busy})};
