@@ -1,6 +1,6 @@
 {
   "name": "kalshi-precision-scalper",
-  "version": "1.8.5.1",
+  "version": "1.8.6",
   "private": true,
   "scripts": {
     "start": "node server.js",
