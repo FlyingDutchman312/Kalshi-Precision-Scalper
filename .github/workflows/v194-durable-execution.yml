@@ -1,0 +1,48 @@
+name: V1.9.4 durable execution and isolated WebSocket regression
+on:
+  push:
+    branches: ['research/v1.9.4-durable-execution-evidence']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: precision-scalper
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: disposable_fixture_only
+          POSTGRES_DB: scalper_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d scalper_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: disposable_fixture_only
+      PGDATABASE: scalper_fixture
+      V192_DISPOSABLE_PG: 'true'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: npm test
+      - run: node --check server.js
+      - run: psql -X -v ON_ERROR_STOP=1 -f research/v192-pg-fixture.sql
+      - run: psql -X -v ON_ERROR_STOP=1 -f research/v192-risk-migration-draft.sql
+      - run: python3 research/test_v192_pg.py
+      - run: psql -X -v ON_ERROR_STOP=1 -f research/v194-execution-schema-draft.sql
+      - run: python3 research/test_v194_pg.py
