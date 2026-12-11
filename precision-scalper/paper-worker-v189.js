@@ -1,6 +1,6 @@
 'use strict';
-const {assets}=require('./paper-accounting-v188');
-const {policies,classify,candidate}=require('./paper-strategies-v189');
+const {assets,entry}=require('./paper-accounting-v188');
+const {policies,classify}=require('./paper-strategies-v189');
 const {observation}=require('./research-v184c');
 // Bounded per-asset sampling, no new provider requests. Use only actual fresh trades,
 // never carry forward prices into missing buckets or mix provider sources.
@@ -35,16 +35,18 @@ function createMultiWorker({enabled=false,rpc,db,durable,now=Date.now}){
   const strategy=Object.keys(policies).find(k=>policies[k].regime===regime);
   if(!strategy)return false;
   const row=observation(symbol,market,model,t);
-  // Entry sizing is a proposal; database independently locks and enforces actual balances.
-  const trade=candidate(strategy,row,regime,{cashCents:10000,peakCents:10000,equityCents:10000,openCostCents:0,dailyRealizedLossCents:0});
-  if(!trade)return false;
+  // Validate quote, confidence and time only; database computes final quantity and fee under lock.
+  const p=policies[strategy];
+  if(!row||Date.parse(row.close_at)-Date.parse(row.observed_at)>p.windowSeconds*1000)return false;
+  const trade=entry(row,{threshold:p.threshold});
+  if(!trade||trade.probability*100-trade.priceCents<p.edgeCents)return false;
   for(const [k,v] of seen)if(v<t)seen.delete(k);
   for(const [k,v] of attempt)if(v<t-60000)attempt.delete(k);
   const k=strategy+':'+trade.ticker;
   if(pending.has(k)||seen.has(k)||t-(attempt.get(k)??-Infinity)<10000)return false;
   pending.add(k);attempt.set(k,t);
   try{
-   const ok=await rpc('scalper_paper_enter_v189',{p_symbol:symbol,p_strategy:strategy,p_ticker:trade.ticker,p_model:trade.model,p_source:trade.source,p_regime:regime,p_side:trade.side,p_probability:trade.probability,p_observed_at:trade.observedAt,p_close_at:trade.closeAt,p_price_cents:trade.priceCents,p_contracts:trade.contracts,p_fee_cents:trade.feeCents});
+   const ok=await rpc('scalper_paper_enter_v189',{p_symbol:symbol,p_strategy:strategy,p_ticker:trade.ticker,p_model:trade.model,p_source:trade.source,p_regime:regime,p_side:trade.side,p_probability:trade.probability,p_observed_at:trade.observedAt,p_close_at:trade.closeAt,p_price_cents:trade.priceCents,p_contracts:1,p_fee_cents:0});
    if(ok===true){seen.set(k,Date.parse(trade.closeAt)+60000);stats.accepted++;return true;}
    if(ok!==false)throw Error('Invalid entry receipt');
    stats.rejected++;return false;
