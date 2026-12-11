@@ -11,8 +11,9 @@ def append(p,hash_=None):
     body=json.dumps(p,sort_keys=True,separators=(',',':'))
     h=hash_ or hashlib.sha256(body.encode()).hexdigest()
     return "select scalper_execution_private.append_evidence(convert_from(decode('%s','base64'),'UTF8'),'%s');"%(base64.b64encode(body.encode()).decode(),h),h
-def fixture(ticker='KXBTC15M-FIXTURE'):
-    return dict(schemaVersion=1,algorithmVersion='v193-b1af621-rest-v1',policyDigest='a'*64,sourceKind='rest_indicative',signal=dict(symbol='BTC',ticker=ticker,strategy='moderate',observedAt='2026-01-01T00:00:00Z',closeAt='2026-01-01T00:01:00Z'),first=None,next=None,budgetCents=1000,finalizedAt=0,terminal='NO_FRESH_SIZE_SNAPSHOT',result=dict(reason='NO_FRESH_SIZE_SNAPSHOT'))
+def fixture(ticker='KXBTC15M-FIXTURE',probability=.97):
+    r=subprocess.run(['node','-e',"""const {build}=require('./execution-evidence-v194');const t=Date.parse('2026-01-01T00:00:00Z'),iso=x=>new Date(x).toISOString();const c={symbol:'BTC',ticker:process.argv[1],strategy:'moderate',side:'yes',model:'fixture',source:'fixture',regime:'normal',probability:Number(process.argv[2]),priceCents:71,observedAt:iso(t),closeAt:iso(t+60000),quoteAt:iso(t-100),spotAt:iso(t-200)};process.stdout.write(build({c,terminal:'NO_FRESH_SIZE_SNAPSHOT',finalizedAt:t}).payload);""",ticker,str(probability)],capture_output=True,text=True,check=True,timeout=10)
+    return json.loads(r.stdout)
 def writer(q,check=True):return sql('set role scalper_exec_writer_v194; '+q,'scalper_exec_login_v194',check)
 class Integration(unittest.TestCase):
     def test_01_restricted_grants(self):
@@ -23,7 +24,8 @@ class Integration(unittest.TestCase):
         p=fixture();q,h=append(p)
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as e: results=list(e.map(writer,[q,q]))
         self.assertEqual(sorted(results),['duplicate:'+h,'inserted:'+h])
-        p['budgetCents']=500;self.assertEqual(writer(append(p)[0]),'conflict')
+        self.assertEqual(writer(append(fixture(probability=.98))[0]),'conflict')
+        p['budgetCents']=500;self.assertEqual(writer(append(p)[0]),'invalid')
         self.assertEqual(writer(append(fixture('KXBTC15M-SECOND'),'0'*64)[0]),'invalid')
         self.assertEqual(sql("select rows_used,bytes_used=(select sum(octet_length(canonical_payload)) from scalper_execution_private.candidate_evidence) from scalper_execution_private.capacity"),'1|t')
     def test_03_capacity_fails_closed_but_retry_acknowledged(self):
@@ -35,4 +37,6 @@ class Integration(unittest.TestCase):
         sql('update scalper_execution_private.capacity set rows_used=(select count(*) from scalper_execution_private.candidate_evidence)')
         self.assertEqual(sql('select count(*) from scalper_execution_private.candidate_evidence','scalper_exec_auditor_v194'),'1')
         self.assertEqual(sql('select count(*) from public.scalper_paper_portfolios_v189'),'18')
+        rows=sql("select json_build_object('payload',canonical_payload,'hash',payload_sha256)::text from scalper_execution_private.candidate_evidence",'scalper_exec_auditor_v194')
+        subprocess.run(['node','research/v194-verify-readback.js'],input=rows+'\n',text=True,check=True,timeout=10)
 if __name__=='__main__':unittest.main(verbosity=2)
