@@ -9,6 +9,8 @@ begin
  execute format('alter table public.scalper_paper_trades_v188 drop constraint %I',names[1]);
 end $$;
 -- Managed migration actor temporarily receives SET membership, not inherited privileges.
+-- Remember the effective migration actor, which may differ from session_user.
+select set_config('scalper.migration_actor',current_user,true);
 grant scalper_paper_writer_v188 to current_user with set true, inherit false;
 grant create on schema public to scalper_paper_writer_v188;
 set local role scalper_paper_writer_v188;
@@ -45,12 +47,13 @@ begin
  values(p_symbol,p_ticker,p_model,p_source,p_side,p_probability,p_observed_at,p_close_at,now_at,p_price_cents,n,fee);
  return true;
 end $$;
-reset role;
+-- RESET ROLE would restore session_user, not necessarily the migration actor.
+select set_config('role',current_setting('scalper.migration_actor'),true);
 revoke create on schema public from scalper_paper_writer_v188;
 -- Preserve creator ADMIN membership but explicitly remove effective SET and INHERIT access.
-grant scalper_paper_writer_v188 to current_user with set false, inherit false;
+revoke scalper_paper_writer_v188 from current_user;
 do $$
 begin
- if pg_has_role(current_user,'scalper_paper_writer_v188','SET') or pg_has_role(current_user,'scalper_paper_writer_v188','USAGE') or has_schema_privilege('scalper_paper_writer_v188','public','CREATE') then raise exception 'Residual effective migration privilege'; end if;
+ if pg_has_role(current_user,'scalper_paper_writer_v188','SET') or pg_has_role(current_user,'scalper_paper_writer_v188','USAGE') or has_schema_privilege('scalper_paper_writer_v188','public','CREATE') then raise exception 'Residual effective migration privilege: actor=%, SET=%, USAGE=%, CREATE=%',current_user,pg_has_role(current_user,'scalper_paper_writer_v188','SET'),pg_has_role(current_user,'scalper_paper_writer_v188','USAGE'),has_schema_privilege('scalper_paper_writer_v188','public','CREATE'); end if;
 end $$;
 commit;
