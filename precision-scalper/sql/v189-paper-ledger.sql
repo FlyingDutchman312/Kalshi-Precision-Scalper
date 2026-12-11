@@ -26,9 +26,9 @@ create table public.scalper_paper_trades_v189 (
  check(ticker ~ ('^KX'||symbol||'15M-[A-Z0-9-]+$')),
  check(observed_at<=entered_at and entered_at<close_at),
  check(fee_cents=ceil(700::numeric*contracts*price_cents*(100-price_cents)/1000000)),
- check((strategy='conservative' and regime='low' and probability>=.90 and close_at-observed_at<=interval '120 seconds' and price_cents*contracts+fee_cents<=300 and probability*100*contracts-price_cents*contracts-fee_cents>=3*contracts)
- or (strategy='moderate' and regime='normal' and probability>=.85 and close_at-observed_at<=interval '180 seconds' and price_cents*contracts+fee_cents<=400 and probability*100*contracts-price_cents*contracts-fee_cents>=4*contracts)
- or (strategy='volatile' and regime='high' and probability>=.80 and close_at-observed_at<=interval '210 seconds' and price_cents*contracts+fee_cents<=500 and probability*100*contracts-price_cents*contracts-fee_cents>=5*contracts))
+ check((strategy='conservative' and regime='low' and probability>=.90 and close_at-observed_at<=interval '120 seconds' and probability*100*contracts-price_cents*contracts-fee_cents>=3*contracts)
+ or (strategy='moderate' and regime='normal' and probability>=.85 and close_at-observed_at<=interval '180 seconds' and probability*100*contracts-price_cents*contracts-fee_cents>=4*contracts)
+ or (strategy='volatile' and regime='high' and probability>=.80 and close_at-observed_at<=interval '210 seconds' and probability*100*contracts-price_cents*contracts-fee_cents>=5*contracts))
 );
 create table public.scalper_paper_settlements_v189 (
  symbol text not null,strategy text not null,ticker text not null,
@@ -55,7 +55,7 @@ create policy paper189_settlements on public.scalper_paper_settlements_v189 to s
 create policy paper189_evidence on public.precision_scalper_evidence_v16 for select to scalper_paper_writer_v189 using(true);
 create function public.scalper_paper_enter_v189(p_symbol text,p_strategy text,p_ticker text,p_model text,p_source text,p_regime text,p_side text,p_probability numeric,p_observed_at timestamptz,p_close_at timestamptz,p_price_cents integer,p_contracts integer,p_fee_cents integer)
 returns boolean language plpgsql security definer set search_path='' as $$
-declare cash bigint; equity bigint; peak bigint; exposure bigint; loss bigint; cost bigint; now_at timestamptz; day_start timestamptz; daily_cap integer; dd_cap integer;
+declare cash bigint; equity bigint; peak bigint; exposure bigint; loss bigint; cost bigint; now_at timestamptz; day_start timestamptz; daily_cap bigint; dd_cap bigint; day_equity bigint; budget bigint; n integer; fee integer;
 begin
  perform 1 from public.scalper_paper_portfolios_v189 where symbol=p_symbol and strategy=p_strategy for update;
  if not found then return false; end if;
@@ -63,10 +63,7 @@ begin
  day_start:=date_trunc('day',now_at at time zone 'America/New_York') at time zone 'America/New_York';
  if p_observed_at is null or p_close_at is null or p_observed_at>now_at or p_observed_at<now_at-interval '12 seconds' or p_close_at<=now_at then return false; end if;
  if exists(select 1 from public.scalper_paper_trades_v189 where symbol=p_symbol and strategy=p_strategy and ticker=p_ticker) or exists(select 1 from public.precision_scalper_evidence_v16 where ticker=p_ticker) then return false; end if;
- daily_cap:=case p_strategy when 'conservative' then 500 when 'moderate' then 1000 else 1500 end;
- dd_cap:=case p_strategy when 'conservative' then 500 when 'moderate' then 1000 else 2000 end;
- cost:=p_price_cents::bigint*p_contracts+p_fee_cents;
- if cost is null or cost<=0 or cost>500 then return false; end if;
+ if p_price_cents is null or p_price_cents not between 1 and 99 then return false; end if;
  select 10000+coalesce(sum(case when s.ticker is not null then s.payout_cents-t.cost_cents else 0 end),0),
  coalesce(sum(case when s.ticker is null then t.cost_cents else 0 end),0),
  coalesce(sum(case when s.settled_at>=day_start then greatest(t.cost_cents-s.payout_cents,0) else 0 end),0)
@@ -75,10 +72,27 @@ begin
  (select 10000+sum(s.payout_cents-t.cost_cents) over(order by s.settled_at,s.ticker rows unbounded preceding) running
  from public.scalper_paper_trades_v189 t join public.scalper_paper_settlements_v189 s using(symbol,strategy,ticker)
  where t.symbol=p_symbol and t.strategy=p_strategy) history;
+ -- Daily capacity is based on opening realized equity, not intraday gains.
+ select 10000+coalesce(sum(s.payout_cents-t.cost_cents),0) into day_equity
+ from public.scalper_paper_trades_v189 t join public.scalper_paper_settlements_v189 s using(symbol,strategy,ticker)
+ where t.symbol=p_symbol and t.strategy=p_strategy and s.settled_at<day_start;
+ daily_cap:=greatest(0,day_equity)*(case p_strategy when 'conservative' then 5 when 'moderate' then 10 else 15 end)/100;
+ dd_cap:=peak*(case p_strategy when 'conservative' then 5 when 'moderate' then 10 else 20 end)/100;
  cash:=equity-exposure;
- if cash<cost or loss+exposure+cost>daily_cap or peak-equity+exposure+cost>dd_cap then return false; end if;
+ budget:=least(equity/10,cash,daily_cap-loss-exposure,dd_cap-(peak-equity)-exposure);
+ if budget<=0 then return false; end if;
+ -- Server-authoritative sizing; caller-supplied quantity and fee never determine exposure.
+ n:=least(500,budget/p_price_cents);
+ while n>0 loop
+   fee:=ceil(700::numeric*n*p_price_cents*(100-p_price_cents)/1000000);
+   exit when n::bigint*p_price_cents+fee<=budget;
+   n:=n-1;
+ end loop;
+ if n<=0 then return false; end if;
+ cost:=n::bigint*p_price_cents+fee;
+ if p_probability is null or p_probability*100*n-cost<(case p_strategy when 'conservative' then 3 when 'moderate' then 4 else 5 end)*n then return false; end if;
  insert into public.scalper_paper_trades_v189(symbol,strategy,ticker,model,source,regime,side,probability,observed_at,close_at,entered_at,price_cents,contracts,fee_cents)
- values(p_symbol,p_strategy,p_ticker,p_model,p_source,p_regime,p_side,p_probability,p_observed_at,p_close_at,now_at,p_price_cents,p_contracts,p_fee_cents);
+ values(p_symbol,p_strategy,p_ticker,p_model,p_source,p_regime,p_side,p_probability,p_observed_at,p_close_at,now_at,p_price_cents,n,fee);
  return true;
 end $$;
 create function public.scalper_paper_settle_v189(p_symbol text,p_strategy text,p_ticker text)
