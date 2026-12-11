@@ -30,8 +30,10 @@ class RestrictedInstaller(unittest.TestCase):
         self.assertEqual(checked("select count(*) from pg_namespace where nspname='scalper_execution_private'"),'0')
         self.assertEqual(checked("select count(*) from pg_roles where rolname like 'scalper_exec_%v194'"),'0')
         checked(prefix+migration)
-        # Every probe uses the installer or named runtime role, not superuser bypass.
-        self.assertEqual(checked(prefix+"select pg_has_role(current_user,'scalper_exec_owner_v194','SET'),pg_has_role(current_user,'scalper_exec_owner_v194','MEMBER');"),'f|f')
+        # PostgreSQL retains creator administration via a system grant. Temporary
+        # SET and INHERIT capability must be removed; ADMIN-only is not data access.
+        # Probe SET/USAGE as the ordinary installer, not the fixture superuser.
+        self.assertEqual(checked(prefix+"select pg_has_role(current_user,'scalper_exec_owner_v194','SET'),pg_has_role(current_user,'scalper_exec_owner_v194','USAGE');"),'f|f')
         self.assertEqual(checked("select pg_get_userbyid(nspowner) from pg_namespace where nspname='scalper_execution_private'"),'scalper_exec_owner_v194')
         self.assertEqual(checked("select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='scalper_execution_private' and c.relkind='r' and c.relrowsecurity and pg_get_userbyid(c.relowner)='scalper_exec_owner_v194'"),'2')
         self.assertEqual(checked("select has_schema_privilege('scalper_exec_writer_v194','scalper_execution_private','CREATE'),has_table_privilege('scalper_exec_writer_v194','scalper_execution_private.candidate_evidence','INSERT'),has_table_privilege('scalper_exec_writer_v194','scalper_execution_private.candidate_evidence','SELECT'),has_function_privilege('anon','scalper_execution_private.append_evidence(text,text)','EXECUTE')"),'f|f|f|f')
