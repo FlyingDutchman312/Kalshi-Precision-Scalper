@@ -1,0 +1,12 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {entry,feeCents,settle}=require('./paper-accounting-v188');
+const t=Date.parse('2026-12-10T15:00:00Z'),iso=n=>new Date(n).toISOString();
+const row={symbol:'BTC',ticker:'KXBTC15M-TEST',model:'test',source:'fixture',observed_at:iso(t),close_at:iso(t+60000),quote_at:iso(t-1000),spot_at:iso(t-1000),p_yes:.95,yes_bid:.79,yes_ask:.80,no_bid:.19,no_ask:.20};
+test('integer cents fee rounding and zero fee',()=>{assert.equal(feeCents(1,50),2);assert.equal(feeCents(5,80),6);assert.equal(feeCents(5,80,0),0)});
+test('entry obeys total cost and estimated net expectancy',()=>{const x=entry(row);assert.equal(x.side,'yes');assert.equal(x.priceCents,81);assert.equal(x.contracts,6);assert.equal(x.costCents,493);assert.ok(x.costCents<=500)});
+test('reject insufficient confidence and negative expectancy',()=>{assert.equal(entry({...row,p_yes:.79}),null);assert.equal(entry({...row,p_yes:.81}),null);assert.equal(entry(row,{threshold:96}),null)});
+test('risk and available cash bound fees inclusive',()=>{assert.equal(entry(row,{availableCents:80}),null);assert.equal(entry(row,{remainingRiskCents:0}),null);assert.ok(entry(row,{remainingRiskCents:100}).costCents<=100)});
+test('reject stale, future, crossed, expired and invalid identity',()=>{for(const patch of [{quote_at:iso(t-12001)},{spot_at:iso(t+1)},{yes_bid:.9},{close_at:iso(t)},{ticker:'KXETH15M-TEST'},{p_yes:NaN}])assert.equal(entry({...row,...patch}),null)});
+test('no side and slippage scenarios',()=>{const x=entry({...row,p_yes:.05},{slippageCents:3});assert.equal(x.side,'no');assert.equal(x.priceCents,23);assert.ok(x.costCents<=500)});
+test('settlement accepts only verified official evidence',()=>{const x=entry(row),e={ticker:row.ticker,close_at:row.close_at,result:'yes',official_settlement_at:iso(t+61000),checked_at:iso(t+62000),source_url:'https://external-api.kalshi.com/trade-api/v2/markets/'+row.ticker};assert.equal(settle(x,e,t+63000).pnlCents,600-x.costCents);assert.equal(settle(x,{...e,result:'no'},t+63000).pnlCents,-x.costCents);assert.throws(()=>settle(x,{...e,source_url:'invalid'},t+63000));assert.throws(()=>settle(x,e,t+60000))});
