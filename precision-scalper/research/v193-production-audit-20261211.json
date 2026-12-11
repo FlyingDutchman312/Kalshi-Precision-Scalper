@@ -1,0 +1,61 @@
+{
+  "release": "1.9.3",
+  "productionCommit": "6f262e463d300a5dc390792e092d066bbc92452a",
+  "deployedAt": "2026-12-11T13:56:21.816354Z",
+  "before": {
+    "at": "2026-12-11T13:55:37.680Z",
+    "requests": 77,
+    "rateLimited": 4,
+    "adaptiveIntervalMs": 30000
+  },
+  "firstFullCoverage": {
+    "at": "2026-12-11T13:59:30.009Z",
+    "restSnapshots": {
+      "BTC": 18,
+      "ETH": 15,
+      "SOL": 12,
+      "XRP": 9,
+      "BNB": 6,
+      "DOGE": 3
+    },
+    "missingSizeEvents": 0,
+    "known": 6,
+    "freshKnown": 6,
+    "prefetchedKnown": 6,
+    "requests": 24,
+    "rateLimited": 0,
+    "completedIndicativeScenarios": 0
+  },
+  "rollover": {
+    "at": "2026-12-11T14:00:06.016Z",
+    "known": 6,
+    "prefetched": 6,
+    "rolloverPromoted": 6,
+    "freshKnown": 0,
+    "invalidatedConfirmations": 6,
+    "requests": 29,
+    "rateLimited": 1,
+    "discoveryRequests": 6,
+    "adaptiveIntervalMs": 12000,
+    "cooldownUntil": "2026-12-11T14:00:34.326Z",
+    "lastSuccessfulMarketAt": "2026-12-11T13:59:56.060Z",
+    "interpretation": "Six prefetched identities promoted; fresh confirmation failed with HTTP 429. No stale market receipt treated as live. Recovery not yet verified in this snapshot."
+  },
+  "ledger": {
+    "at": "2026-12-11T13:59:56.030656Z",
+    "portfolios": 18,
+    "trades": 3,
+    "settlements": 3,
+    "legacyTrades": 15,
+    "legacySettlements": 15,
+    "tradeDigest": "622d18a7416040ecd891d2cf521d7f86",
+    "settlementDigest": "9125b4addec4751a2ec44986b351dd4f",
+    "postDeployDiagnosticBatches": 4
+  },
+  "researchOnly": true,
+  "automatedEntriesEnabled": false,
+  "ordersEnabled": false,
+  "promotionEnabled": false,
+  "executableLiquidityVerified": false,
+  "source": "Render health endpoint and Supabase read-only SQL, short observation interval; REST counters not durable execution evidence"
+}
