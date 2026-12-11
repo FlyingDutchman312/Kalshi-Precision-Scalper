@@ -72,10 +72,10 @@ reset role;
 revoke scalper_exec_owner_v194 from current_user;
 -- Resolve catalog OIDs after dropping installer membership: name-based privilege
 -- checks require schema USAGE, which the installer deliberately no longer has.
-do $declare ns oid;tab oid;fn oid;begin
+do $$declare ns oid;tab oid;fn oid;begin
  select oid into strict ns from pg_namespace where nspname='scalper_execution_private';
  select oid into strict tab from pg_class where relnamespace=ns and relname='candidate_evidence' and relkind='r';
  select oid into strict fn from pg_proc where pronamespace=ns and proname='append_evidence' and pronargs=2;
  if has_schema_privilege('scalper_exec_writer_v194',ns,'CREATE') or has_table_privilege('scalper_exec_writer_v194',tab,'INSERT') or has_table_privilege('scalper_exec_writer_v194',tab,'SELECT') or has_function_privilege('service_role',fn,'EXECUTE') or has_function_privilege('anon',fn,'EXECUTE') or has_function_privilege('authenticated',fn,'EXECUTE') or pg_has_role(current_user,'scalper_exec_owner_v194','SET') and not (select rolsuper from pg_roles where rolname=current_user) then raise exception 'permission gate failed';end if;
-end$;
+end$$;
 commit;
