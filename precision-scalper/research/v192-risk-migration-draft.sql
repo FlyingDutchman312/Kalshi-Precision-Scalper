@@ -5,6 +5,12 @@ do $$begin
  if has_schema_privilege('scalper_paper_writer_v189','public','CREATE') then raise exception 'unexpected schema CREATE privilege'; end if;
  if (select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname in ('scalper_paper_enter_v189','scalper_paper_settle_v189') and p.proowner='scalper_paper_writer_v189'::regrole)<>2 then raise exception 'unexpected existing function owner'; end if;
 end$$;
+-- Preserve the existing membership graph, including the admin-only grant.
+create temporary table v192_membership_before on commit drop as
+ select roleid,member,grantor,admin_option,inherit_option,set_option from pg_auth_members where roleid='scalper_paper_writer_v189'::regrole;
+grant scalper_paper_writer_v189 to current_user with set true;
+grant create on schema public to scalper_paper_writer_v189;
+set local role scalper_paper_writer_v189;
 CREATE OR REPLACE FUNCTION public.scalper_paper_enter_v189(p_symbol text, p_strategy text, p_ticker text, p_model text, p_source text, p_regime text, p_side text, p_probability numeric, p_observed_at timestamp with time zone, p_close_at timestamp with time zone, p_price_cents integer, p_contracts integer, p_fee_cents integer)
  RETURNS boolean
  LANGUAGE plpgsql
@@ -76,6 +82,7 @@ begin
 end $function$
 ;
 
+reset role;
 create table public.scalper_gate_batches_v192(
  batch_id uuid primary key,started_at timestamptz not null,ended_at timestamptz not null,
  counts jsonb not null,received_at timestamptz not null default clock_timestamp(),
@@ -107,11 +114,18 @@ begin
 end$$;
 create function public.scalper_risk_contract_v192() returns jsonb language sql immutable security invoker set search_path='' as $$select '{"version":"v192","startingCents":10000,"feeBps":700,"slippageCents":1,"maxContracts":500,"dayTimezone":"America/New_York","isolation":"read committed","policies":{"conservative":{"threshold":90,"windowSeconds":120,"allocationPct":10,"dailyLossPct":5,"drawdownPct":5,"edgeCents":3,"regime":"low"},"moderate":{"threshold":85,"windowSeconds":180,"allocationPct":10,"dailyLossPct":10,"drawdownPct":10,"edgeCents":4,"regime":"normal"},"volatile":{"threshold":80,"windowSeconds":210,"allocationPct":10,"dailyLossPct":15,"drawdownPct":20,"edgeCents":5,"regime":"high"}}}'::jsonb$$;
 revoke all on function public.scalper_gate_batch_v192(uuid,timestamptz,timestamptz,jsonb),public.scalper_risk_contract_v192() from public,anon,authenticated,service_role;
-grant create on schema public to scalper_paper_writer_v189;
 alter function public.scalper_gate_batch_v192(uuid,timestamptz,timestamptz,jsonb) owner to scalper_paper_writer_v189;
 revoke create on schema public from scalper_paper_writer_v189;
+revoke scalper_paper_writer_v189 from current_user;
 grant execute on function public.scalper_gate_batch_v192(uuid,timestamptz,timestamptz,jsonb),public.scalper_risk_contract_v192() to service_role;
 do $$begin
+ if exists(
+ (select roleid,member,grantor,admin_option,inherit_option,set_option from pg_auth_members where roleid='scalper_paper_writer_v189'::regrole
+ except select * from pg_temp.v192_membership_before)
+ union all
+ (select * from pg_temp.v192_membership_before except
+ select roleid,member,grantor,admin_option,inherit_option,set_option from pg_auth_members where roleid='scalper_paper_writer_v189'::regrole)
+ ) then raise exception 'role membership graph changed'; end if;
  if has_schema_privilege('scalper_paper_writer_v189','public','CREATE') or has_function_privilege('anon','public.scalper_gate_batch_v192(uuid,timestamptz,timestamptz,jsonb)','EXECUTE') or has_function_privilege('authenticated','public.scalper_gate_batch_v192(uuid,timestamptz,timestamptz,jsonb)','EXECUTE') or has_table_privilege('service_role','public.scalper_gate_batches_v192','INSERT') then raise exception 'permission gate failed'; end if;
 end$$;
 commit;
