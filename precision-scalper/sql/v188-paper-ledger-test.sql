@@ -14,12 +14,12 @@ set role paper_migration_actor;
 set createrole_self_grant='';
 \ir v188-paper-ledger.sql
 reset role;
-do $
+do $$
 begin
  if pg_has_role('paper_migration_actor','scalper_paper_writer_v188','MEMBER') then raise exception 'Temporary membership retained'; end if;
  if has_schema_privilege('scalper_paper_writer_v188','public','CREATE') then raise exception 'Temporary CREATE retained'; end if;
  if (select rolcanlogin or rolsuper or rolbypassrls from pg_roles where rolname='scalper_paper_writer_v188') then raise exception 'Writer role elevated'; end if;
-end $;
+end $$;
 do $$
 begin
  if (select count(*) from public.scalper_paper_portfolios_v188)<>6 then raise exception 'portfolio count'; end if;
