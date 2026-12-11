@@ -10,6 +10,7 @@ begin
 end $$;
 -- Managed migration actor temporarily receives SET membership, not inherited privileges.
 grant scalper_paper_writer_v188 to current_user with set true, inherit false;
+grant create on schema public to scalper_paper_writer_v188;
 set local role scalper_paper_writer_v188;
 create or replace function public.scalper_paper_enter_v188(p_symbol text,p_ticker text,p_model text,p_source text,p_side text,p_probability numeric,p_observed_at timestamptz,p_close_at timestamptz,p_price_cents integer,p_contracts integer,p_fee_cents integer)
 returns boolean language plpgsql security definer set search_path='' as $$
@@ -45,5 +46,6 @@ begin
  return true;
 end $$;
 reset role;
+revoke create on schema public from scalper_paper_writer_v188;
 revoke scalper_paper_writer_v188 from current_user;
 commit;
