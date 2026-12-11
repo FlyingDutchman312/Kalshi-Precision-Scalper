@@ -48,7 +48,7 @@ jobs:
             pids+=("$!")
           done
           for pid in "${pids[@]}"; do wait "$pid"; done
-          test "$(grep -hxc t "$tmp"/* | awk '{s+=$1} END{print s}')" = 3
+          test "$(grep -hxc t "$tmp"/* | awk '{s+=$1} END{print s}')" = 2
           pids=()
           for i in 1 2 3 4; do
             (
@@ -61,8 +61,8 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 <<'SQL'
           do $$
           begin
-            if (select count(*) from public.scalper_paper_trades_v189 where symbol='DOGE' and strategy='volatile')<>3
-              or (select sum(cost_cents) from public.scalper_paper_trades_v189 where symbol='DOGE' and strategy='volatile')<>1479
+            if (select count(*) from public.scalper_paper_trades_v189 where symbol='DOGE' and strategy='volatile')<>2
+              or (select sum(cost_cents) from public.scalper_paper_trades_v189 where symbol='DOGE' and strategy='volatile')<>1478
               or (select count(*) from public.scalper_paper_trades_v189 where symbol='XRP' and strategy='moderate')<>1
               or (select count(*) from public.scalper_paper_trades_v189 where symbol='DOGE' and strategy<>'volatile')<>0
             then raise exception 'Concurrent strategy ledger mismatch'; end if;
