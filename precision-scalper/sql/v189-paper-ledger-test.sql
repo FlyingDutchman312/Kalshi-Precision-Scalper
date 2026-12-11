@@ -69,11 +69,11 @@ create temp table settlements_before as select to_jsonb(t) rowdata from public.s
 set role paper_migration_actor;
 \ir v189-baseline-compounding.sql
 reset role;
-do $ begin
+do $$ begin
  if exists(select rowdata from baseline_before except select to_jsonb(t) from public.scalper_paper_trades_v188 t) or (select count(*) from baseline_before)<>(select count(*) from public.scalper_paper_trades_v188) then raise exception 'baseline trade preservation'; end if;
  if exists(select rowdata from settlements_before except select to_jsonb(t) from public.scalper_paper_settlements_v188 t) or (select count(*) from settlements_before)<>(select count(*) from public.scalper_paper_settlements_v188) then raise exception 'baseline settlement preservation'; end if;
  if pg_has_role('paper_migration_actor','scalper_paper_writer_v188','SET') or pg_has_role('paper_migration_actor','scalper_paper_writer_v188','USAGE') or has_schema_privilege('scalper_paper_writer_v188','public','CREATE') then raise exception 'baseline privilege leak'; end if;
-end $;
+end $$;
 -- Seed prior-day wins/losses at identical entry prices. No fabricated production data.
 insert into public.scalper_paper_trades_v188(symbol,ticker,model,source,side,probability,observed_at,close_at,entered_at,price_cents,contracts,fee_cents)
 select symbol,'KX'||symbol||'15M-COMPOUND','fixture','fixture','yes',.95,now()-interval '2 days 120 seconds',now()-interval '2 days 60 seconds',now()-interval '2 days 119 seconds',20,20,23 from (values('BNB'),('DOGE')) a(symbol);
@@ -84,7 +84,7 @@ select symbol,'volatile','KX'||symbol||'15M-COMPOUND','fixture','fixture','high'
 insert into public.scalper_paper_settlements_v189(symbol,strategy,ticker,result,payout_cents,settled_at)
 select symbol,strategy,ticker,case when symbol='ETH' then 'yes' else 'no' end,case when symbol='ETH' then 2000 else 0 end,close_at+interval '30 seconds' from public.scalper_paper_trades_v189 where ticker in ('KXETH15M-COMPOUND','KXXRP15M-COMPOUND');
 set role service_role;
-do $
+do $$
 declare t timestamptz:=clock_timestamp(); a text; q integer; b integer;
 begin
  foreach a in array array['BNB','DOGE'] loop
@@ -97,6 +97,6 @@ begin
  select contracts,cost_cents into q,b from public.scalper_paper_trades_v189 where ticker='KX'||a||'15M-NEXT' and strategy='volatile';
  if q<>(case a when 'ETH' then 54 else 45 end) or b>(case a when 'ETH' then 1157 else 957 end) then raise exception 'experimental compounding mismatch % % %',a,q,b; end if;
  end loop;
-end $;
+end $$;
 reset role;
 select 'V189 isolation, permissions, risk, settlement and compounding assertions passed' as result;
