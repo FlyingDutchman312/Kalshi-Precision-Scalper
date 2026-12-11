@@ -95,7 +95,7 @@ begin
  at_now:=clock_timestamp();
  if p_batch_id is null or p_started_at is null or p_ended_at is null or p_started_at>p_ended_at or p_started_at<at_now-interval '7 days' or p_ended_at>at_now+interval '5 seconds' or p_counts is null or jsonb_typeof(p_counts)<>'object' or p_counts='{}'::jsonb or octet_length(p_counts::text)>8192 then return false; end if;
  for k,v in select key,value from jsonb_each(p_counts) loop
-  if k !~ '^(BTC|ETH|SOL|XRP|BNB|DOGE):(REGIME_UNKNOWN_OR_EXTREME|REGIME_LOW|REGIME_NORMAL|REGIME_HIGH|OBSERVATION_INVALID|WINDOW|CONFIDENCE_BELOW_FLOOR|ACCOUNTING_ENTRY_GATE|CLIENT_EDGE_GATE|DUPLICATE_OR_RETRY_THROTTLE|PAPER_RPC_ACCEPTED|PAPER_RPC_REJECTED|PAPER_RPC_ERROR)$' or jsonb_typeof(v)<>'number' or v::text !~ '^[1-9][0-9]{0,9}$' then return false; end if;
+  if k !~ '^(BTC|ETH|SOL|XRP|BNB|DOGE):(REGIME_UNKNOWN_OR_EXTREME|REGIME_LOW|REGIME_NORMAL|REGIME_HIGH|OBSERVATION_INVALID|WINDOW|CONFIDENCE_BELOW_FLOOR|ACCOUNTING_ENTRY_GATE|CLIENT_EDGE_GATE|DUPLICATE_OR_RETRY_THROTTLE|PAPER_RPC_ACCEPTED|PAPER_RPC_REJECTED|PAPER_RPC_ERROR|SHADOW_CANDIDATE_NO_ENTRY)$' or jsonb_typeof(v)<>'number' or v::text !~ '^[1-9][0-9]{0,9}$' then return false; end if;
   if (v::text)::numeric>1000000000 then return false; end if;
  end loop;
  select * into existing from public.scalper_gate_batches_v192 where batch_id=p_batch_id;

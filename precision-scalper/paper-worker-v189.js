@@ -24,15 +24,15 @@ function createVolatilitySampler(){
  }
  return {ingest,regime};
 }
-function createMultiWorker({enabled=false,rpc,db,durable,now=Date.now,diagnostics=null}){
+function createMultiWorker({enabled=false,diagnosticsOnly=false,rpc,db,durable,now=Date.now,diagnostics=null}){
  const sampler=createVolatilitySampler(),pending=new Set(),seen=new Map(),attempt=new Map();
- const stats={enabled,researchOnly:true,ordersEnabled:false,promotionEnabled:false,accepted:0,rejected:0,settled:0,errors:0,regimes:{}};
+ const stats={enabled:enabled&&!diagnosticsOnly,diagnosticsOnly,researchOnly:true,ordersEnabled:false,promotionEnabled:false,accepted:0,rejected:0,settled:0,errors:0,regimes:{}};
  let busy=false;
  const gates=Object.fromEntries(assets.map(s=>[s,{}]));
  function note(symbol,reason){diagnostics?.record(symbol,reason);if(gates[symbol])gates[symbol][reason]=Math.min(Number.MAX_SAFE_INTEGER,(gates[symbol][reason]||0)+1);return false;}
- function ingest(symbol,tick){if(enabled)sampler.ingest(symbol,tick,now());}
+ function ingest(symbol,tick){if(enabled||diagnosticsOnly)sampler.ingest(symbol,tick,now());}
  async function sample(symbol,market,model){
-  if(!enabled||!assets.includes(symbol)||(['BNB','DOGE'].includes(symbol)!==(model?.model==='proxy-average-bbo-experimental-v1')))return false;
+  if((!enabled&&!diagnosticsOnly)||!assets.includes(symbol)||(['BNB','DOGE'].includes(symbol)!==(model?.model==='proxy-average-bbo-experimental-v1')))return false;
   const t=now(),regime=sampler.regime(symbol,model.source,t);
   stats.regimes[symbol]=regime;
   const strategy=Object.keys(policies).find(k=>policies[k].regime===regime);
@@ -47,6 +47,7 @@ function createMultiWorker({enabled=false,rpc,db,durable,now=Date.now,diagnostic
   const trade=quoteCandidate(strategy,row,regime);
   if(!trade)return note(symbol,'ACCOUNTING_ENTRY_GATE');
   if(trade.probability*100-trade.priceCents<p.edgeCents)return note(symbol,'CLIENT_EDGE_GATE');
+  if(diagnosticsOnly)return note(symbol,'SHADOW_CANDIDATE_NO_ENTRY');
   for(const [k,v] of seen)if(v<t)seen.delete(k);
   for(const [k,v] of attempt)if(v<t-60000)attempt.delete(k);
   const k=strategy+':'+trade.ticker;
@@ -60,7 +61,7 @@ function createMultiWorker({enabled=false,rpc,db,durable,now=Date.now,diagnostic
   }catch{stats.errors++;return note(symbol,'PAPER_RPC_ERROR');}finally{pending.delete(k);}
  }
  async function refresh(){
-  if(!enabled||busy)return;busy=true;
+  if(!enabled||diagnosticsOnly||busy)return;busy=true;
   try{
    const cutoff=new Date(now()-120000).toISOString();
    const rows=await db('?select=symbol,strategy,ticker,close_at,scalper_paper_settlements_v189!left(ticker)&scalper_paper_settlements_v189=is.null&close_at=lt.'+encodeURIComponent(cutoff)+'&order=close_at.asc,ticker.asc,strategy.asc&limit=24','GET',null,'scalper_paper_trades_v189');

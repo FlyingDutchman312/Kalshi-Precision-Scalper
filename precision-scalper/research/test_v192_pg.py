@@ -49,6 +49,8 @@ class Integration(unittest.TestCase):
         self.assertEqual(race([q,q]),['t','t'])
         self.assertEqual(sql(batch(4),'service_role'),'f')
         self.assertEqual(sql(batch(3,'BTC:BOGUS'),'service_role'),'f')
+        shadow=str(uuid.uuid4())
+        self.assertEqual(sql(f"select public.scalper_gate_batch_v192('{shadow}',now(),now(),'{{\"BTC:SHADOW_CANDIDATE_NO_ENTRY\":1}}');",'service_role'),'t')
         self.assertEqual(sql(f"select count(*),sum((counts->>'BTC:WINDOW')::integer) from public.scalper_gate_batches_v192 where batch_id='{bid}'"),'1|3')
         self.assertNotEqual(sql(q,'anon',check=False),0)
 if __name__=='__main__': unittest.main(verbosity=2)

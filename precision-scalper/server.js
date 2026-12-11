@@ -55,7 +55,7 @@ async function quoteResearch(symbol){
 }
 const durable=require('./durable-settlement').createDurable({db,get,maxMarkets:1});
 const diagnostics192=require('./gate-diagnostics-v192').createDiagnostics({enabled:configured&&process.env.SCALPER_V192_DIAGNOSTICS==='true',write:args=>paperRpc('scalper_gate_batch_v192',args)});
-const multiWorker=require('./paper-worker-v189').createMultiWorker({enabled:configured&&process.env.SCALPER_V189_PAPER_ONLY==='true',rpc:paperRpc,db,durable,diagnostics:diagnostics192});
+const multiWorker=require('./paper-worker-v189').createMultiWorker({enabled:configured&&process.env.SCALPER_V189_PAPER_ONLY==='true'&&process.env.SCALPER_V192_DIAGNOSTICS!=='true',diagnosticsOnly:configured&&process.env.SCALPER_V192_DIAGNOSTICS==='true',rpc:paperRpc,db,durable,diagnostics:diagnostics192});
 if(configured&&process.env.SCALPER_V192_DIAGNOSTICS==='true')setInterval(()=>void diagnostics192.flush(),60000);
 setInterval(()=>{void multiWorker.refresh();},60000);
 tradeFeed.start();setInterval(tradeFeed.watchdog,5000);quoteFeed.start();setInterval(()=>{quoteFeed.watchdog();for(const s of ['BNB','DOGE'])void quoteResearch(s);},2000);
@@ -78,7 +78,7 @@ strategyPoll();strategyRefresh();setInterval(strategyPoll,5000);setInterval(stra
 // One settlement worker replaces three independent market-detail request loops.
 
 const settlementRefresher=durable;
-const paperWorker=require('./paper-worker-v188').createPaperWorker({enabled:configured&&process.env.SCALPER_V188_PAPER_ONLY==='true',rpc:paperRpc,db,durable});
+const paperWorker=require('./paper-worker-v188').createPaperWorker({enabled:configured&&process.env.SCALPER_V188_PAPER_ONLY==='true'&&process.env.SCALPER_V192_DIAGNOSTICS!=='true',rpc:paperRpc,db,durable});
 state.paperTrading=paperWorker.status();
 setInterval(()=>{state.paperTrading=paperWorker.status();},5000);
 setInterval(()=>{void paperWorker.refresh();},60000);
