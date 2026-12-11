@@ -115,9 +115,12 @@ end$$;
 create function public.scalper_risk_contract_v192() returns jsonb language sql immutable security invoker set search_path='' as $$select '{"version":"v192","startingCents":10000,"feeBps":700,"slippageCents":1,"maxContracts":500,"dayTimezone":"America/New_York","isolation":"read committed","policies":{"conservative":{"threshold":90,"windowSeconds":120,"allocationPct":10,"dailyLossPct":5,"drawdownPct":5,"edgeCents":3,"regime":"low"},"moderate":{"threshold":85,"windowSeconds":180,"allocationPct":10,"dailyLossPct":10,"drawdownPct":10,"edgeCents":4,"regime":"normal"},"volatile":{"threshold":80,"windowSeconds":210,"allocationPct":10,"dailyLossPct":15,"drawdownPct":20,"edgeCents":5,"regime":"high"}}}'::jsonb$$;
 revoke all on function public.scalper_gate_batch_v192(uuid,timestamptz,timestamptz,jsonb),public.scalper_risk_contract_v192() from public,anon,authenticated,service_role;
 alter function public.scalper_gate_batch_v192(uuid,timestamptz,timestamptz,jsonb) owner to scalper_paper_writer_v189;
+set local role scalper_paper_writer_v189;
+grant execute on function public.scalper_gate_batch_v192(uuid,timestamptz,timestamptz,jsonb) to service_role;
+reset role;
+grant execute on function public.scalper_risk_contract_v192() to service_role;
 revoke create on schema public from scalper_paper_writer_v189;
 revoke scalper_paper_writer_v189 from current_user;
-grant execute on function public.scalper_gate_batch_v192(uuid,timestamptz,timestamptz,jsonb),public.scalper_risk_contract_v192() to service_role;
 do $$begin
  if exists(
  (select roleid,member,grantor,admin_option,inherit_option,set_option from pg_auth_members where roleid='scalper_paper_writer_v189'::regrole
