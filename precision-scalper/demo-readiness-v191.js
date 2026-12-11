@@ -1,7 +1,7 @@
 'use strict';
 // Read-only paper readiness. Never constructs orders or authorizes execution.
 const {assets,feeCents}=require('./paper-accounting-v188');
-const {policies}=require('./paper-strategies-v189');
+const {policies,matchesContract}=require('./paper-risk-v192');
 const {evaluate}=require('./paper-qualification-v189');
 const {validStored}=require('./durable-settlement');
 const MAX=10000,strategies=Object.keys(policies);
@@ -10,7 +10,7 @@ const key=r=>identity(r)+':'+r.ticker;
 const validIdentity=r=>r&&assets.includes(r.symbol)&&strategies.includes(r.strategy);
 const prob=x=>typeof x==='string'&&/^(?:0|1)(?:\.\d+)?$/.test(x)?Number(x):x;
 const date=x=>typeof x==='string'?Date.parse(x):NaN;
-function audit({portfolios,trades,settlements,evidence,asOf,complete=false,runtimeVerified=false}){
+function audit({portfolios,trades,settlements,evidence,asOf,complete=false,runtimeVerified=false,policyVerified=false}){
  if(!Number.isFinite(asOf)||![portfolios,trades,settlements,evidence].every(x=>Array.isArray(x)&&x.length<=MAX))throw Error('Invalid audit input');
  const expected=new Set(assets.flatMap(symbol=>strategies.map(strategy=>symbol+':'+strategy)));
  const accounts=new Map(),seen=new Set(),bySettlement=new Map(),byEvidence=new Map();
@@ -31,12 +31,12 @@ function audit({portfolios,trades,settlements,evidence,asOf,complete=false,runti
  const results=[];
  for(const [id,a] of accounts){const [symbol,strategy]=id.split(':');const p=policies[strategy];
   const q=evaluate(a.rows,{symbol,strategy,asOf,complete:complete&&a.issues.length===0});
-  const blockers=[...new Set([...q.blockers,...a.issues,'POSITION_SIZING_POLICY_DRIFT','HISTORICAL_REGIME_AND_FILL_EVIDENCE_UNAVAILABLE',...(!runtimeVerified?['RUNTIME_SAFETY_UNVERIFIED']:[])])];
-  results.push({...q,ledgerReconciled:complete&&!q.invalid&&!a.issues.length,activity:a.rows.length,entryPolicy:{threshold:p.threshold,windowSeconds:p.windowSeconds,edgeCents:p.edgeCents,regime:p.regime,jsCandidateCapCents:p.maxTradeCents,dbInitialAllocationCents:1000},statisticalQualified:q.qualified,qualified:false,blockers,demoReady:false,rank:null,researchOnly:true,ordersEnabled:false,promotionEnabled:false});
+  const blockers=[...new Set([...q.blockers,...a.issues,...(!policyVerified?['POSITION_SIZING_POLICY_CONTRACT_UNVERIFIED']:[]),'HISTORICAL_REGIME_AND_FILL_EVIDENCE_UNAVAILABLE',...(!runtimeVerified?['RUNTIME_SAFETY_UNVERIFIED']:[])])];
+  results.push({...q,ledgerReconciled:complete&&!q.invalid&&!a.issues.length,activity:a.rows.length,entryPolicy:{threshold:p.threshold,windowSeconds:p.windowSeconds,edgeCents:p.edgeCents,regime:p.regime,allocationPct:p.allocationPct,dailyLossPct:p.dailyLossPct,drawdownPct:p.drawdownPct,dbInitialAllocationCents:1000},statisticalQualified:q.qualified,qualified:false,blockers,demoReady:false,rank:null,researchOnly:true,ordersEnabled:false,promotionEnabled:false});
  }
  return {asOf:new Date(asOf).toISOString(),accounts:results,qualifiedCount:0,demoReady:false,researchOnly:true,ordersEnabled:false,promotionEnabled:false};
 }
-function createReadiness({db,now=Date.now}){
+function createReadiness({db,now=Date.now,readContract=null}){
  let busy=false,state={ready:false,asOf:null,accounts:[],demoReady:false,researchOnly:true,ordersEnabled:false,promotionEnabled:false};
  async function read(table,order,filter=''){
   const out=[];for(let offset=0;offset<=MAX;offset+=500){const r=await db('?select=*&order='+order+filter+'&limit=500&offset='+offset,'GET',null,table);if(!Array.isArray(r)||r.length>500||out.length+r.length>MAX)throw Error('Truncated audit');out.push(...r);if(r.length<500)return out;}throw Error('Incomplete audit');
@@ -50,7 +50,8 @@ function createReadiness({db,now=Date.now}){
   if(keys.some(k=>typeof k!=='string'||!/^KX(?:BTC|ETH|SOL|XRP|BNB|DOGE)15M-[A-Z0-9-]+$/.test(k)))throw Error('Invalid ticker');
   for(let i=0;i<keys.length;i+=100){const group=keys.slice(i,i+100),r=await db('?select=*&ticker=in.('+group.map(encodeURIComponent).join(',')+')&limit=100','GET',null,'precision_scalper_evidence_v16');if(!Array.isArray(r)||r.length>group.length||r.some(e=>!group.includes(e.ticker)))throw Error('Invalid evidence read');evidence.push(...r);}
   // No cross-call snapshot guarantee; any inconsistent result is blocked, never authorized.
-  state={...audit({portfolios,trades,settlements,evidence,asOf,complete:true}),ready:true,error:null};
+  let policyVerified=false;try{policyVerified=!!readContract&&matchesContract(await readContract());}catch{}
+  state={...audit({portfolios,trades,settlements,evidence,asOf,complete:true,policyVerified}),policyVerified,ready:true,error:null};
  }catch{state={ready:false,asOf:null,accounts:[],error:'Readiness evidence unavailable or incomplete',demoReady:false,researchOnly:true,ordersEnabled:false,promotionEnabled:false};}finally{busy=false;}}
  return {refresh,status:()=>({...state,busy,stale:!state.asOf||now()-date(state.asOf)>600000})};
 }

@@ -1,5 +1,6 @@
 'use strict';
-const {assets,entry}=require('./paper-accounting-v188');
+const {assets}=require('./paper-accounting-v188');
+const {quoteCandidate}=require('./paper-risk-v192');
 const {policies,classify}=require('./paper-strategies-v189');
 const {observation}=require('./research-v184c');
 // Bounded per-asset sampling, no new provider requests. Use only actual fresh trades,
@@ -23,12 +24,12 @@ function createVolatilitySampler(){
  }
  return {ingest,regime};
 }
-function createMultiWorker({enabled=false,rpc,db,durable,now=Date.now}){
+function createMultiWorker({enabled=false,rpc,db,durable,now=Date.now,diagnostics=null}){
  const sampler=createVolatilitySampler(),pending=new Set(),seen=new Map(),attempt=new Map();
  const stats={enabled,researchOnly:true,ordersEnabled:false,promotionEnabled:false,accepted:0,rejected:0,settled:0,errors:0,regimes:{}};
  let busy=false;
  const gates=Object.fromEntries(assets.map(s=>[s,{}]));
- function note(symbol,reason){if(gates[symbol])gates[symbol][reason]=Math.min(Number.MAX_SAFE_INTEGER,(gates[symbol][reason]||0)+1);return false;}
+ function note(symbol,reason){diagnostics?.record(symbol,reason);if(gates[symbol])gates[symbol][reason]=Math.min(Number.MAX_SAFE_INTEGER,(gates[symbol][reason]||0)+1);return false;}
  function ingest(symbol,tick){if(enabled)sampler.ingest(symbol,tick,now());}
  async function sample(symbol,market,model){
   if(!enabled||!assets.includes(symbol)||(['BNB','DOGE'].includes(symbol)!==(model?.model==='proxy-average-bbo-experimental-v1')))return false;
@@ -43,7 +44,7 @@ function createMultiWorker({enabled=false,rpc,db,durable,now=Date.now}){
   if(!row)return note(symbol,'OBSERVATION_INVALID');
   if(Date.parse(row.close_at)-Date.parse(row.observed_at)>p.windowSeconds*1000)return note(symbol,'WINDOW');
   if(Math.max(row.p_yes,1-row.p_yes)<p.threshold/100)note(symbol,'CONFIDENCE_BELOW_FLOOR');
-  const trade=entry(row,{threshold:p.threshold});
+  const trade=quoteCandidate(strategy,row,regime);
   if(!trade)return note(symbol,'ACCOUNTING_ENTRY_GATE');
   if(trade.probability*100-trade.priceCents<p.edgeCents)return note(symbol,'CLIENT_EDGE_GATE');
   for(const [k,v] of seen)if(v<t)seen.delete(k);
