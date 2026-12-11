@@ -44,5 +44,5 @@ jobs:
       - run: psql -X -v ON_ERROR_STOP=1 -f research/v192-pg-fixture.sql
       - run: psql -X -v ON_ERROR_STOP=1 -f research/v192-risk-migration-draft.sql
       - run: python3 research/test_v192_pg.py
-      - run: psql -X -v ON_ERROR_STOP=1 -f research/v194-execution-schema-draft.sql
+      - run: python3 research/test_v194_installer.py
       - run: python3 research/test_v194_pg.py

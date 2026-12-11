@@ -5,11 +5,11 @@ create role scalper_exec_writer_v194 nologin noinherit nosuperuser nocreatedb no
 create role scalper_exec_auditor_v194 nologin noinherit nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
 create role scalper_exec_login_v194 nologin noinherit nosuperuser nocreatedb nocreaterole noreplication nobypassrls connection limit 2 password null;
 grant scalper_exec_writer_v194 to scalper_exec_login_v194 with inherit false, set true, admin false;
+-- Grant SET before CREATE SCHEMA AUTHORIZATION; production installers are not superusers.
+grant scalper_exec_owner_v194 to current_user with set true, inherit false;
 create schema scalper_execution_private authorization scalper_exec_owner_v194;
 revoke all on schema scalper_execution_private from public,anon,authenticated,service_role;
 grant usage on schema scalper_execution_private to scalper_exec_writer_v194,scalper_exec_auditor_v194;
--- Temporary installer membership only; actual Supabase admin grant graph must be verified before deployment.
-grant scalper_exec_owner_v194 to current_user with set true, inherit false;
 set local role scalper_exec_owner_v194;
 create table scalper_execution_private.candidate_evidence (
  symbol text not null check(symbol in ('BTC','BNB','ETH','SOL','XRP','DOGE')),
