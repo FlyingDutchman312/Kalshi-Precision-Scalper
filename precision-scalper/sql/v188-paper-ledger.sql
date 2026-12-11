@@ -39,11 +39,20 @@ alter table public.scalper_paper_portfolios_v188 enable row level security;
 alter table public.scalper_paper_trades_v188 enable row level security;
 alter table public.scalper_paper_settlements_v188 enable row level security;
 revoke all on public.scalper_paper_portfolios_v188,public.scalper_paper_trades_v188,public.scalper_paper_settlements_v188 from public,anon,authenticated,service_role;
-grant select,update on public.scalper_paper_portfolios_v188 to service_role;
-grant select,insert on public.scalper_paper_trades_v188,public.scalper_paper_settlements_v188 to service_role;
+grant select on public.scalper_paper_portfolios_v188,public.scalper_paper_trades_v188,public.scalper_paper_settlements_v188 to service_role;
+-- A dedicated NOLOGIN role owns the two narrowly scoped RPCs; no client membership.
+create role scalper_paper_writer_v188 nologin noinherit;
+grant usage on schema public to scalper_paper_writer_v188;
+grant select,update on public.scalper_paper_portfolios_v188 to scalper_paper_writer_v188;
+grant select,insert on public.scalper_paper_trades_v188,public.scalper_paper_settlements_v188 to scalper_paper_writer_v188;
+grant select on public.precision_scalper_evidence_v16 to scalper_paper_writer_v188;
+create policy paper_writer_portfolios on public.scalper_paper_portfolios_v188 to scalper_paper_writer_v188 using (true) with check (true);
+create policy paper_writer_trades on public.scalper_paper_trades_v188 to scalper_paper_writer_v188 using (true) with check (true);
+create policy paper_writer_settlements on public.scalper_paper_settlements_v188 to scalper_paper_writer_v188 using (true) with check (true);
+create policy paper_writer_evidence on public.precision_scalper_evidence_v16 for select to scalper_paper_writer_v188 using (true);
 -- Single portfolio lock serializes every entry and settlement. No mutable cash counter.
 create function public.scalper_paper_enter_v188(p_symbol text,p_ticker text,p_model text,p_source text,p_side text,p_probability numeric,p_observed_at timestamptz,p_close_at timestamptz,p_price_cents integer,p_contracts integer,p_fee_cents integer)
-returns boolean language plpgsql security invoker set search_path='' as $$
+returns boolean language plpgsql security definer set search_path='' as $$
 declare cash bigint; risk bigint; cost bigint; now_at timestamptz; day_start timestamptz;
 begin
  perform 1 from public.scalper_paper_portfolios_v188 where symbol=p_symbol for update;
@@ -64,7 +73,7 @@ begin
  return true;
 end $$;
 create function public.scalper_paper_settle_v188(p_symbol text,p_ticker text)
-returns boolean language plpgsql security invoker set search_path='' as $$
+returns boolean language plpgsql security definer set search_path='' as $$
 declare t public.scalper_paper_trades_v188%rowtype; e public.precision_scalper_evidence_v16%rowtype;
 begin
  perform 1 from public.scalper_paper_portfolios_v188 where symbol=p_symbol for update;
@@ -79,4 +88,6 @@ begin
 end $$;
 revoke all on function public.scalper_paper_enter_v188(text,text,text,text,text,numeric,timestamptz,timestamptz,integer,integer,integer),public.scalper_paper_settle_v188(text,text) from public,anon,authenticated;
 grant execute on function public.scalper_paper_enter_v188(text,text,text,text,text,numeric,timestamptz,timestamptz,integer,integer,integer),public.scalper_paper_settle_v188(text,text) to service_role;
+alter function public.scalper_paper_enter_v188(text,text,text,text,text,numeric,timestamptz,timestamptz,integer,integer,integer) owner to scalper_paper_writer_v188;
+alter function public.scalper_paper_settle_v188(text,text) owner to scalper_paper_writer_v188;
 commit;
