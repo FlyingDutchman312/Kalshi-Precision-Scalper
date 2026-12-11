@@ -7,7 +7,7 @@ create table public.precision_scalper_evidence_v16(ticker text primary key,close
 grant select on public.precision_scalper_evidence_v16 to service_role;
 -- Match managed PostgreSQL: CREATEROLE but no superuser or BYPASSRLS.
 create role paper_migration_actor nologin createrole noinherit;
-grant usage,create on schema public to paper_migration_actor;
+grant usage,create on schema public to paper_migration_actor with grant option;
 alter table public.precision_scalper_evidence_v16 owner to paper_migration_actor;
 alter table public.precision_scalper_evidence_v16 enable row level security;
 set role paper_migration_actor;
