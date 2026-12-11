@@ -5,7 +5,21 @@ create role authenticated nologin;
 create role service_role nologin bypassrls;
 create table public.precision_scalper_evidence_v16(ticker text primary key,close_at timestamptz,result text,official_settlement_at timestamptz,checked_at timestamptz,source_url text);
 grant select on public.precision_scalper_evidence_v16 to service_role;
+-- Match managed PostgreSQL: CREATEROLE but no superuser or BYPASSRLS.
+create role paper_migration_actor nologin createrole noinherit;
+grant usage,create on schema public to paper_migration_actor;
+alter table public.precision_scalper_evidence_v16 owner to paper_migration_actor;
+alter table public.precision_scalper_evidence_v16 enable row level security;
+set role paper_migration_actor;
+set createrole_self_grant='';
 \ir v188-paper-ledger.sql
+reset role;
+do $
+begin
+ if pg_has_role('paper_migration_actor','scalper_paper_writer_v188','MEMBER') then raise exception 'Temporary membership retained'; end if;
+ if has_schema_privilege('scalper_paper_writer_v188','public','CREATE') then raise exception 'Temporary CREATE retained'; end if;
+ if (select rolcanlogin or rolsuper or rolbypassrls from pg_roles where rolname='scalper_paper_writer_v188') then raise exception 'Writer role elevated'; end if;
+end $;
 do $$
 begin
  if (select count(*) from public.scalper_paper_portfolios_v188)<>6 then raise exception 'portfolio count'; end if;
