@@ -1,0 +1,13 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict');
+const {createPaperWorker}=require('./paper-worker-v188');
+const t=Date.parse('2026-12-10T15:00:00Z'),iso=x=>new Date(x).toISOString();
+function fixture(symbol='BTC',experimental=false){
+ return [{ticker:'KX'+symbol+'15M-TEST',close:iso(t+60000),at:iso(t-1000),status:'OPEN',sides:[{side:'yes',bid:.79,ask:.80},{side:'no',bid:.19,ask:.20}]},{model:experimental?'proxy-average-bbo-experimental-v1':'fixture',source:'fixture',pYes:.95,spot:101,target:100,spotAt:t-1000}];
+}
+function worker(opts={}){return createPaperWorker({enabled:true,now:()=>t,rpc:async()=>true,db:async()=>[],durable:{lookup:async()=>null,verify:async()=>null},...opts});}
+test('disabled paper worker performs no writes or reads',async()=>{let calls=0;const w=worker({enabled:false,rpc:async()=>{calls++},db:async()=>{calls++}});assert.equal(await w.sample('BTC',...fixture()),false);await w.refresh();assert.equal(calls,0);assert.equal(w.status().ordersEnabled,false);assert.equal(w.status().promotionEnabled,false)});
+test('acceptance requires acknowledged RPC and prevents concurrent duplicate entries',async()=>{let calls=0;const w=worker({rpc:async(n,a)=>{calls++;assert.equal(n,'scalper_paper_enter_v188');assert.equal(a.p_ticker,'KXBTC15M-TEST');assert.equal(a.p_price_cents,81);return true}});const results=await Promise.all([w.sample('BTC',...fixture()),w.sample('BTC',...fixture())]);assert.deepEqual(results,[true,false]);assert.equal(await w.sample('BTC',...fixture()),false);assert.equal(calls,1);assert.equal(w.status().accepted,1)});
+test('experimental and regular models stay separated',async()=>{const w=worker();assert.equal(await w.sample('BNB',...fixture('BNB')),false);assert.equal(await w.sample('BTC',...fixture('BTC',true)),false);assert.equal(await w.sample('BNB',...fixture('BNB',true)),true)});
+test('false and malformed RPC receipts never count as accepted',async()=>{for(const receipt of [false,null]){const w=worker({rpc:async()=>receipt});assert.equal(await w.sample('BTC',...fixture()),false);assert.equal(w.status().accepted,0);assert.equal(w.status()[receipt===false?'rejected':'errors'],1)}});
+test('settlement reconciliation uses existing evidence and limits independent verification',async()=>{let reads=0,settled=0;const rows=['BTC','ETH','SOL'].map(symbol=>({symbol,ticker:'KX'+symbol+'15M-OLD',close_at:iso(t-180000)}));const w=worker({db:async()=>rows,durable:{lookup:async k=>k.includes('BTC')?{}:null,verify:async()=>{reads++;return {}}},rpc:async(n)=>{assert.equal(n,'scalper_paper_settle_v188');settled++;return true}});await w.refresh();assert.equal(reads,1);assert.equal(settled,2);assert.equal(w.status().settled,2)});
