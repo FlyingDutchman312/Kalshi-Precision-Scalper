@@ -47,7 +47,7 @@ function createMultiWorker({enabled=false,diagnosticsOnly=false,rpc,db,durable,n
   const trade=quoteCandidate(strategy,row,regime);
   if(!trade)return note(symbol,'ACCOUNTING_ENTRY_GATE');
   if(trade.probability*100-trade.priceCents<p.edgeCents)return note(symbol,'CLIENT_EDGE_GATE');
-  if(diagnosticsOnly){shadowCandidate?.(trade);return note(symbol,'SHADOW_CANDIDATE_NO_ENTRY');}
+  if(diagnosticsOnly){shadowCandidate?.({...trade,quoteAt:row.quote_at,spotAt:row.spot_at});return note(symbol,'SHADOW_CANDIDATE_NO_ENTRY');}
   for(const [k,v] of seen)if(v<t)seen.delete(k);
   for(const [k,v] of attempt)if(v<t-60000)attempt.delete(k);
   const k=strategy+':'+trade.ticker;
