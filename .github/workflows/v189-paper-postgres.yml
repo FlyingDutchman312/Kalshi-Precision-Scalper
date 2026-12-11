@@ -1,0 +1,71 @@
+name: V1.8.9 multi-strategy ledger PostgreSQL
+on:
+  push:
+    branches: ['research/v1.8.9-volatility-portfolios']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17.11
+        env:
+          POSTGRES_PASSWORD: isolated-test-only
+          POSTGRES_DB: paper_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d paper_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: isolated-test-only
+      PGDATABASE: paper_test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Ledger regression assertions
+        run: psql -X -v ON_ERROR_STOP=1 -f precision-scalper/sql/v189-paper-ledger-test.sql
+      - name: Concurrent strategy exposure and duplicate protection
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          pids=()
+          for i in 1 2 3 4 5 6; do
+            (
+              psql -X -qAt -v ON_ERROR_STOP=1 -c "set role service_role; select public.scalper_paper_enter_v189('DOGE','volatile','KXDOGE15M-RACE$i','fixture','fixture','high','yes',.95,clock_timestamp(),clock_timestamp()+interval '60 seconds',81,6,7);" > "$tmp/$i"
+            ) &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(grep -hxc t "$tmp"/* | awk '{s+=$1} END{print s}')" = 2
+          pids=()
+          for i in 1 2 3 4; do
+            (
+              psql -X -qAt -v ON_ERROR_STOP=1 -c "set role service_role; select public.scalper_paper_enter_v189('XRP','moderate','KXXRP15M-DUP','fixture','fixture','normal','yes',.95,clock_timestamp(),clock_timestamp()+interval '60 seconds',81,4,5);" > "$tmp/dup$i"
+            ) &
+            pids+=("$!")
+          done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          test "$(grep -hxc t "$tmp"/dup* | awk '{s+=$1} END{print s}')" = 1
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          do $$
+          begin
+            if (select count(*) from public.scalper_paper_trades_v189 where symbol='DOGE' and strategy='volatile')<>2
+              or (select sum(cost_cents) from public.scalper_paper_trades_v189 where symbol='DOGE' and strategy='volatile')<>1478
+              or (select count(*) from public.scalper_paper_trades_v189 where symbol='XRP' and strategy='moderate')<>1
+              or (select count(*) from public.scalper_paper_trades_v189 where symbol='DOGE' and strategy<>'volatile')<>0
+            then raise exception 'Concurrent strategy ledger mismatch'; end if;
+          end $$;
+          SQL
+          echo "V189 concurrent exposure and duplicate assertions passed"
