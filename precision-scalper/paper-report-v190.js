@@ -34,13 +34,16 @@ function createPortfolioReport({db,now=Date.now}){
      const s=Array.isArray(raw)?raw[0]:raw;
      if(s&&(!Number.isFinite(Date.parse(s.settled_at))||!['yes','no'].includes(s.result)))throw Error('Invalid settlement');
      const settled=s&&Date.parse(s.settled_at)<=at?s:null;
-     all.push({...r,strategy,result:settled?.result??null,payout_cents:settled?.payout_cents??null,settled_at:settled?.settled_at??null});
+     // PostgreSQL numeric values may arrive as decimal strings; reject empty or nonnumeric input.
+     const probability=typeof r.probability==='string'&&/^(?:0|1)(?:\.\d+)?$/.test(r.probability)?Number(r.probability):r.probability;
+     all.push({...r,probability,strategy,result:settled?.result??null,payout_cents:settled?.payout_cents??null,settled_at:settled?.settled_at??null});
     }
    }
    const accounts=[];
    for(const symbol of assets)for(const strategy of strategies){
     const rows=all.filter(r=>r.symbol===symbol&&r.strategy===strategy);
     const q=evaluate(rows,{symbol,strategy,asOf:at,complete:true});
+    if(q.invalid)throw Error('Invalid ledger accounting evidence');
     const history=rows.slice(-25).reverse().map(({ticker,side,probability,entered_at,close_at,price_cents,contracts,fee_cents,cost_cents,result,payout_cents,settled_at})=>({ticker,side,probability,entered_at,close_at,price_cents,contracts,fee_cents,cost_cents,result,payout_cents,settled_at}));
     accounts.push({...q,history,rank:null});
    }
