@@ -47,5 +47,10 @@ begin
 end $$;
 reset role;
 revoke create on schema public from scalper_paper_writer_v188;
-revoke scalper_paper_writer_v188 from current_user;
+-- Preserve creator ADMIN membership but explicitly remove effective SET and INHERIT access.
+grant scalper_paper_writer_v188 to current_user with set false, inherit false;
+do $$
+begin
+ if pg_has_role(current_user,'scalper_paper_writer_v188','SET') or pg_has_role(current_user,'scalper_paper_writer_v188','USAGE') or has_schema_privilege('scalper_paper_writer_v188','public','CREATE') then raise exception 'Residual effective migration privilege'; end if;
+end $$;
 commit;
