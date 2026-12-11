@@ -42,6 +42,9 @@ revoke all on public.scalper_paper_portfolios_v188,public.scalper_paper_trades_v
 grant select on public.scalper_paper_portfolios_v188,public.scalper_paper_trades_v188,public.scalper_paper_settlements_v188 to service_role;
 -- A dedicated NOLOGIN role owns the two narrowly scoped RPCs; no client membership.
 create role scalper_paper_writer_v188 nologin noinherit;
+-- PostgreSQL 17: creator receives ADMIN but not necessarily SET membership.
+grant scalper_paper_writer_v188 to current_user with set true, inherit false;
+grant create on schema public to scalper_paper_writer_v188;
 grant usage on schema public to scalper_paper_writer_v188;
 grant select,update on public.scalper_paper_portfolios_v188 to scalper_paper_writer_v188;
 grant select,insert on public.scalper_paper_trades_v188,public.scalper_paper_settlements_v188 to scalper_paper_writer_v188;
@@ -90,4 +93,6 @@ revoke all on function public.scalper_paper_enter_v188(text,text,text,text,text,
 grant execute on function public.scalper_paper_enter_v188(text,text,text,text,text,numeric,timestamptz,timestamptz,integer,integer,integer),public.scalper_paper_settle_v188(text,text) to service_role;
 alter function public.scalper_paper_enter_v188(text,text,text,text,text,numeric,timestamptz,timestamptz,integer,integer,integer) owner to scalper_paper_writer_v188;
 alter function public.scalper_paper_settle_v188(text,text) owner to scalper_paper_writer_v188;
+revoke create on schema public from scalper_paper_writer_v188;
+revoke scalper_paper_writer_v188 from current_user;
 commit;
