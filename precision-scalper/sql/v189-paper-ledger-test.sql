@@ -72,7 +72,7 @@ reset role;
 do $ begin
  if exists(select rowdata from baseline_before except select to_jsonb(t) from public.scalper_paper_trades_v188 t) or (select count(*) from baseline_before)<>(select count(*) from public.scalper_paper_trades_v188) then raise exception 'baseline trade preservation'; end if;
  if exists(select rowdata from settlements_before except select to_jsonb(t) from public.scalper_paper_settlements_v188 t) or (select count(*) from settlements_before)<>(select count(*) from public.scalper_paper_settlements_v188) then raise exception 'baseline settlement preservation'; end if;
- if pg_has_role('paper_migration_actor','scalper_paper_writer_v188','SET') or pg_has_role('paper_migration_actor','scalper_paper_writer_v188','USAGE') then raise exception 'baseline privilege leak'; end if;
+ if pg_has_role('paper_migration_actor','scalper_paper_writer_v188','SET') or pg_has_role('paper_migration_actor','scalper_paper_writer_v188','USAGE') or has_schema_privilege('scalper_paper_writer_v188','public','CREATE') then raise exception 'baseline privilege leak'; end if;
 end $;
 -- Seed prior-day wins/losses at identical entry prices. No fabricated production data.
 insert into public.scalper_paper_trades_v188(symbol,ticker,model,source,side,probability,observed_at,close_at,entered_at,price_cents,contracts,fee_cents)
