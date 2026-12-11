@@ -48,10 +48,10 @@ begin
  or s is null or s not in ('BTC','BNB','ETH','SOL','XRP','DOGE') or t is null or length(t)>120 or t !~ ('^KX'||s||'15M-[A-Z0-9-]+$') or st is null or st not in ('conservative','moderate','volatile')
  or not (c ?& array['symbol','ticker','strategy','side','model','source','observedAt','closeAt','quoteAt','spotAt','probability','priceCents','regime']) or (select count(*) from jsonb_object_keys(c))<>13
  or coalesce(c->>'side','') not in ('yes','no') or coalesce(length(c->>'model'),0) not between 1 and 100 or coalesce(length(c->>'source'),0) not between 1 and 100
- or coalesce(c->>'regime','')<>case st when 'conservative' then 'low' when 'moderate' then 'normal' else 'high' end
+ or coalesce(c->>'regime','')<>(case st when 'conservative' then 'low' when 'moderate' then 'normal' else 'high' end)
  or jsonb_typeof(c->'probability') is distinct from 'number' or (c->>'probability')::numeric not between (case st when 'conservative' then .90 when 'moderate' then .85 else .80 end) and 1
  or coalesce(c->>'priceCents','') !~ '^[1-9][0-9]?$' or (c->>'quoteAt')::timestamptz is null or (c->>'spotAt')::timestamptz is null
- or jsonb_typeof(j->'budgetCents') is distinct from 'number' or (j->>'budgetCents')::numeric<>case st when 'conservative' then 500 else 1000 end
+ or jsonb_typeof(j->'budgetCents') is distinct from 'number' or (j->>'budgetCents')::numeric<>(case st when 'conservative' then 500 else 1000 end)
  or jsonb_typeof(j->'finalizedAt') is distinct from 'number' or (j->>'finalizedAt')::numeric<extract(epoch from obs)*1000 or (j->>'finalizedAt')::numeric>extract(epoch from cl)*1000+60000
  or obs is null or cl is null or obs>=cl or obs>clock_timestamp()+interval '5 seconds' or cl-obs>interval '210 seconds'
  or why is null or why not in ('NO_FRESH_SIZE_SNAPSHOT','CONFIRMATION_TIMEOUT','UPSTREAM_SNAPSHOT_INVALIDATED','INVALID_CANDIDATE','MISSING_OR_MISMATCHED_SNAPSHOT','STALE_OR_UNCONFIRMED_SNAPSHOT','SIGNAL_SNAPSHOT_MISMATCH','MISSING_DISPLAYED_SIZE','INVALID_ASK','INSUFFICIENT_DISPLAYED_SIZE','PRICE_LIMIT','BUDGET_OR_LIQUIDITY','FEE_ADJUSTED_EDGE','INDICATIVE_FILL_SCENARIO') then return 'invalid';end if;
