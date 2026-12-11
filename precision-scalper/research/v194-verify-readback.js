@@ -1,0 +1,4 @@
+'use strict';
+// Independently replay auditor-exported JSONL. Never connects to broker or mutates DB.
+const readline=require('node:readline'),{verify}=require('../execution-evidence-v194');
+(async()=>{let count=0;const seen=new Set();try{for await(const line of readline.createInterface({input:process.stdin,crlfDelay:Infinity})){if(!line.trim())continue;if(line.length>16384||++count>12096)throw Error('Readback bound');const p=verify(JSON.parse(line));const key=[p.signal.symbol,p.signal.ticker,p.signal.strategy,p.algorithmVersion,p.sourceKind].join(':');if(seen.has(key))throw Error('Duplicate readback identity');seen.add(key);}if(!count)throw Error('Empty evidence');process.stdout.write(JSON.stringify({verified:count,researchOnly:true,ordersEnabled:false,promotionEnabled:false})+'\n');}catch{console.error('Evidence readback validation failed');process.exitCode=1;}})();
