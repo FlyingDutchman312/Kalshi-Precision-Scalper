@@ -23,3 +23,19 @@ test('market-only client retries after gap with new snapshots, no account subscr
 test('native Node WebSocket forwards authentication headers on loopback upgrade',async()=>{const server=http.createServer();let reqHeaders;server.on('upgrade',(req,socket)=>{reqHeaders=req.headers;const accept=crypto.createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');socket.end('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n\r\n');});await new Promise(r=>server.listen(0,'127.0.0.1',r));try{await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('handshake timeout')),3000);const w=new WebSocket('ws://127.0.0.1:'+server.address().port,{headers:{'KALSHI-ACCESS-KEY':'loopback-test'}});w.addEventListener('open',()=>{clearTimeout(timer);w.close();resolve();});w.addEventListener('error',()=>{clearTimeout(timer);reject(Error('handshake failed'));});});assert.equal(reqHeaders['kalshi-access-key'],'loopback-test');}finally{server.close();}});
 
 test('spool startup verifies temp identity, replays fsynced temp and refuses corrupted data',async()=>{const dir=fs.mkdtempSync(path.join(os.tmpdir(),'v194-'));try{const a=createSpool({dir,write:async()=>false});a.stage(r);const name=fs.readdirSync(dir).find(n=>n.endsWith('.json'));fs.renameSync(path.join(dir,name),path.join(dir,name.replace('.json','.tmp')));const b=createSpool({dir,write:async x=>'inserted:'+x.hash});assert.equal(b.status().queued,1);assert.equal(await b.flush(),true);fs.writeFileSync(path.join(dir,name),'{}',{mode:0o600});assert.throws(()=>createSpool({dir,write:async()=>false}));}finally{fs.rmSync(dir,{recursive:true,force:true});}});
+
+test('IPv4 session pooler pins tenant, role, port and TLS; alternate hosts fail closed',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'v194-pooler-')),ca=path.join(dir,'ca');fs.writeFileSync(ca,'fixture');
+ try{
+  const env={SCALPER_V194_PG_HOST:'aws-1-us-east-1.pooler.supabase.com',SCALPER_V194_PG_CA:ca,SCALPER_V194_PG_PASSWORD:'fixture-private'};
+  let calls=0;const w=createPgWriter(env,async(q,p)=>{
+   calls++;assert.equal(p.PGUSER,'scalper_exec_login_v194.wijqcnecsdznquqsbhth');assert.equal(p.PGPORT,'5432');
+   assert.equal(p.PGHOST,env.SCALPER_V194_PG_HOST);assert.equal(p.PGSSLMODE,'verify-full');assert.equal(p.PGSSLROOTCERT,ca);
+   assert.ok(q.includes("session_user<>'scalper_exec_login_v194'"));assert.ok(q.includes('pg_stat_ssl'));
+   assert.ok(!q.includes(env.SCALPER_V194_PG_PASSWORD));if(calls===1)throw Error('connection interrupted');return 'duplicate:'+r.hash;
+  });
+  await assert.rejects(w(r));assert.equal(await w(r),'duplicate:'+r.hash);assert.equal(calls,2);
+  for(const host of ['aws-0-us-east-1.pooler.supabase.com','aws-1-us-east-1.pooler.supabase.com.evil.test','db.other.supabase.co'])
+   assert.throws(()=>createPgWriter({...env,SCALPER_V194_PG_HOST:host}));
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});

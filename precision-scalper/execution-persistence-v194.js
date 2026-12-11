@@ -19,8 +19,11 @@ function createSpool({dir,write}){if(!path.isAbsolute(dir)||typeof write!=='func
 }
 function createPgWriter(env,run=runPsql){
  const host=env.SCALPER_V194_PG_HOST,ca=env.SCALPER_V194_PG_CA,password=env.SCALPER_V194_PG_PASSWORD;
- if(host!=='db.wijqcnecsdznquqsbhth.supabase.co'||!path.isAbsolute(ca||'')||!password||!fs.existsSync(ca))throw Error('Restricted DB config missing');
- const config={PATH:process.env.PATH||'/usr/bin:/bin',PGHOST:host,PGPORT:'5432',PGDATABASE:'postgres',PGUSER:'scalper_exec_login_v194',PGPASSWORD:password,PGSSLMODE:'verify-full',PGSSLROOTCERT:ca,PGCONNECT_TIMEOUT:'8',PGPASSFILE:'/dev/null',PGOPTIONS:'-c statement_timeout=8000 -c lock_timeout=3000'};
+ // Exact project endpoints only. Session pooler preserves the per-connection role contract.
+ const pooled=host==='aws-1-us-east-1.pooler.supabase.com';
+ const direct=host==='db.wijqcnecsdznquqsbhth.supabase.co';
+ if((!direct&&!pooled)||!path.isAbsolute(ca||'')||!password||!fs.existsSync(ca))throw Error('Restricted DB config missing');
+ const config={PATH:process.env.PATH||'/usr/bin:/bin',PGHOST:host,PGPORT:'5432',PGDATABASE:'postgres',PGUSER:pooled?'scalper_exec_login_v194.wijqcnecsdznquqsbhth':'scalper_exec_login_v194',PGPASSWORD:password,PGSSLMODE:'verify-full',PGSSLROOTCERT:ca,PGCONNECT_TIMEOUT:'8',PGPASSFILE:'/dev/null',PGOPTIONS:'-c statement_timeout=8000 -c lock_timeout=3000'};
  return async r=>{verify(r);const encoded=Buffer.from(r.payload,'utf8').toString('base64');const query="begin; do $$begin if session_user<>'scalper_exec_login_v194' or current_user<>session_user or not exists(select 1 from pg_stat_ssl where pid=pg_backend_pid() and ssl) then raise exception 'identity/TLS gate';end if;end$$; set local role scalper_exec_writer_v194; select scalper_execution_private.append_evidence(convert_from(decode('"+encoded+"','base64'),'UTF8'),'"+r.hash+"'); commit;";return run(query,config);};
 }
 function runPsql(query,env){return new Promise((resolve,reject)=>{const child=spawn('psql',['-X','-qAt','-w','-v','ON_ERROR_STOP=1'],{env,stdio:['pipe','pipe','ignore']});let output='',done=false;const fail=()=>{if(!done){done=true;clearTimeout(timer);reject(Error('Database write unavailable'));}};const timer=setTimeout(()=>{child.kill('SIGKILL');fail();},18000);child.on('error',fail);child.stdin.on('error',fail);child.stdout.on('data',b=>{output+=b;if(output.length>1024){child.kill();fail();}});child.on('close',code=>{if(done)return;if(code!==0)return fail();done=true;clearTimeout(timer);resolve(output.trim());});child.stdin.end(query);});}
