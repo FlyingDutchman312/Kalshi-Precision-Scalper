@@ -15,6 +15,9 @@ class RestrictedInstaller(unittest.TestCase):
         checked("create role "+INSTALLER+" nologin noinherit nosuperuser nocreatedb createrole noreplication nobypassrls; grant create on database scalper_fixture to "+INSTALLER+";")
         self.assertEqual(checked("select rolsuper,rolcreaterole,rolcreatedb,rolbypassrls from pg_roles where rolname='"+INSTALLER+"'"),'f|t|f|f')
         migration=Path('research/v194-execution-schema-draft.sql').read_text()
+        versions=list(Path('../supabase/migrations').glob('*_scalper_v194_restricted_execution_evidence.sql'))
+        self.assertEqual(len(versions),1)
+        self.assertEqual(migration,versions[0].read_text())
         prefix="set session authorization "+INSTALLER+"; set createrole_self_grant='';\n"
         # Negative control: the old ordering must fail under the same identity.
         self.assertEqual(migration.count(GRANT),1)
