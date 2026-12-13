@@ -166,3 +166,6 @@ server.listen(Number(process.env.PORT||3000),'0.0.0.0');
 const readiness191=require('./demo-readiness-v191').createReadiness({db,readContract:()=>paperRpc('scalper_risk_contract_v192',{})});
 function handleReadiness(route,res){if(route!=='/api/demo-readiness')return false;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({enabled:process.env.SCALPER_V191_READINESS==='true',...readiness191.status()}));return true;}
 if(configured&&process.env.SCALPER_V191_READINESS==='true'){setTimeout(()=>void readiness191.refresh(),20000);setInterval(()=>void readiness191.refresh(),300000);}
+// v1.9.5 research only (default off): 5-second ticks for favorites in the last 6 minutes. Own table, no order path.
+const fineTicks195=(process.env.SCALPER_FINE_TICKS==='true'&&configured)?require('./fine-ticks-v195').createFineTicks({getMarket:s=>state.markets[s],getSpot:s=>state.probability[s],symbols:(process.env.SCALPER_FINE_SYMBOLS||'BTC,ETH,SOL,XRP').split(',').map(s=>s.trim()).filter(s=>symbols.includes(s)),db,verify:(t,c)=>durable.verify(t,c)}):null;
+if(fineTicks195){setInterval(()=>{fineTicks195.tick();state.fineTicks195=fineTicks195.status();},5000);setInterval(()=>void fineTicks195.flush(),30000);setInterval(()=>void fineTicks195.settle(),60000);}
