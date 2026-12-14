@@ -47,8 +47,10 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
             const exponential=Math.min(backoffMaxMs,backoffBaseMs*2**Math.min(strikes-1,10));
             const resetMs=Number.isFinite(reset)?(reset>=1e12?Math.max(0,reset-now()):Math.max(0,reset)):0;
             const localDelay=exponential+random()*1000;
-            blockedUntil=now()+Math.max(localDelay,retryMs,resetMs);
-            cooldownReason=retryMs>=localDelay&&retryMs>=resetMs?'retry_after':resetMs>=localDelay?'rate_limit_reset':'local_backoff';
+            // A proxy or bad header must not park the reader for hours: header waits are capped at backoffMaxMs.
+            const retryCapped=Math.min(retryMs,backoffMaxMs),resetCapped=Math.min(resetMs,backoffMaxMs);
+            blockedUntil=now()+Math.max(localDelay,retryCapped,resetCapped);
+            cooldownReason=retryCapped>=localDelay&&retryCapped>=resetCapped?'retry_after':resetCapped>=localDelay?'rate_limit_reset':'local_backoff';
             lastRateLimitAt=new Date(now()).toISOString();
             throw limited();
           }
