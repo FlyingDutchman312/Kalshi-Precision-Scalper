@@ -49,7 +49,7 @@ const discoverFirst=missingDue&&(!known.size||(finalWindow?batchesSinceDiscovery
     try{
      preferDiscovery=false;batchesSinceDiscovery=0;counts.discoveryTurns++;counts.discoveryRequests++;
      const requestStartedAt=now();
-     const response=await get('/markets?'+(coordinatedDiscovery&&rolloverPrefetch?'limit=100&series_ticker=KX'+s+'15M&min_close_ts='+Math.floor(now()/1000):'status=open&limit=100&series_ticker=KX'+s+'15M'));
+     const response=await get('/markets?'+(coordinatedDiscovery&&rolloverPrefetch?'limit=100&series_ticker=KX'+s+'15M&min_close_ts='+Math.floor(now()/1000)+'&max_close_ts='+(Math.floor(now()/1000)+3600):'status=open&limit=100&series_ticker=KX'+s+'15M'));
      if(!Array.isArray(response?.markets))throw Error('Invalid discovery response');
      const t=now(),m=response.markets.filter(m=>active(m,s,t)).sort((a,b)=>Date.parse(a.close_time)-Date.parse(b.close_time))[0];
      if(rolloverPrefetch){const next=response.markets.filter(x=>typeof x?.ticker==='string'&&x.ticker.startsWith('KX'+s+'15M-')&&/^KX[A-Z0-9-]+$/.test(x.ticker)&&['active','open','initialized'].includes(x.status)&&Date.parse(x.open_time)>t&&Date.parse(x.open_time)-t<=900000&&Date.parse(x.close_time)-Date.parse(x.open_time)===900000).sort((a,b)=>Date.parse(a.open_time)-Date.parse(b.open_time))[0];if(next){nextMarkets.set(s,next);counts.prefetched++;}}
