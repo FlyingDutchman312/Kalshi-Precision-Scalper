@@ -33,6 +33,14 @@ test('Retry-After and reset headers extend the shared backoff',async()=>{
   await assert.rejects(reader.get('/markets?status=open'));
   assert.equal(Date.parse(reader.status().cooldownUntil)-calls[0].at,45000);
 });
+test('huge Retry-After or reset values are capped at the maximum backoff',async()=>{
+  for (const headers of [{'Retry-After':'86400'},{'X-RateLimit-Reset':'99999999'},{'Retry-After':'Wed, 01 Jan 2200 00:00:00 GMT'}]) {
+    const {reader,calls}=harness([{status:429,headers}]);
+    await assert.rejects(reader.get('/markets?status=open'));
+    const waited=Date.parse(reader.status().cooldownUntil)-calls[0].at;
+    assert.ok(waited<=120000+1000,`cooldown ${waited} ms exceeds the cap`);
+  }
+});
 test('live discovery is not cached; settlement reuse is bounded and finalized results persist',async()=>{
   const {reader,calls,advance}=harness([
     {status:200,data:{market:{ticker:'KXBTC15M-X',status:'closed'}}},
