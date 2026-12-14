@@ -6,7 +6,7 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
   intervalMs=1000, maxIntervalMs=8000, backoffBaseMs=10000, backoffMaxMs=120000, coordinatedPacing=false}={}) {
   const base='https://external-api.kalshi.com/trade-api/v2';
   const pending=new Map(), cache=new Map(), queue=[];
-  const counters={requests:0,rateLimited:0,cacheHits:0,coalesced:0,deferred:0,expired:0,discovery:0,quotes:0,settlement:0,feeMetadata:0,depthBook:0,fairSettlementSlots:0};
+  const counters={requests:0,rateLimited:0,cacheHits:0,coalesced:0,deferred:0,expired:0,discovery:0,quotes:0,settlement:0,feeMetadata:0,depthBook:0,tradeFlow:0,fairSettlementSlots:0};
   let running=false, nextRequestAt=0, blockedUntil=0, strikes=0;
   let lastRateLimitAt=null, lastSuccessAt=null;
   let adaptiveIntervalMs=intervalMs, successes=0, pacingRecoveries=0;
@@ -73,7 +73,9 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
     const fee=typeof path==='string'&&/^\/series\/KX(?:BTC|ETH|SOL|XRP|BNB|DOGE)15M$/.test(path);
     // Research-only order book read for one 15-minute crypto market; lowest priority, never cached.
     const book=typeof path==='string'&&/^\/markets\/KX(?:BTC|ETH|SOL|XRP|BNB|DOGE)15M-[A-Z0-9-]+\/orderbook\?depth=\d{1,3}$/.test(path);
-    if(typeof path!=='string'||(!fee&&!book&&!/^\/markets(?:\?|\/)[A-Za-z0-9%_=&,.-]+$/.test(path) && !/^\/historical\/markets\/KX[A-Z0-9-]+$/.test(path)))
+    // Research-only trade history for one 15-minute crypto market after it closed; lowest priority, never cached.
+    const flow=typeof path==='string'&&/^\/markets\/trades\?ticker=KX(?:BTC|ETH|SOL|XRP|BNB|DOGE)15M-[A-Z0-9-]+&min_ts=\d{10}&max_ts=\d{10}&limit=\d{1,4}$/.test(path);
+    if(typeof path!=='string'||(!fee&&!book&&!flow&&!/^\/markets(?:\?|\/)[A-Za-z0-9%_=&,.-]+$/.test(path) && !/^\/historical\/markets\/KX[A-Z0-9-]+$/.test(path)))
       return Promise.reject(Error('Only public market GET paths are allowed'));
     for(const [key,value] of cache)if(value.expires<=now())cache.delete(key);
     const hit=independent?null:cache.get(path);
@@ -82,11 +84,11 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
     if(now()<blockedUntil){counters.deferred++;return Promise.reject(limited());}
     if(queue.length>=80)return Promise.reject(Error('Kalshi read queue full'));
     const detail=!path.startsWith('/markets?');
-    const kind=fee?'feeMetadata':book?'depthBook':detail?'settlement':path.includes('series_ticker=')?'discovery':'quotes';
+    const kind=fee?'feeMetadata':book?'depthBook':flow?'tradeFlow':detail?'settlement':path.includes('series_ticker=')?'discovery':'quotes';
     const promise=new Promise((resolve,reject)=>queue.push({path,resolve,reject,
-      created:now(),kind,priority:book?4:fee?3:detail?2:kind==='discovery'?1:0,maxQueueMs:book?10000:fee?180000:detail?60000:Math.max(12000,maxIntervalMs+8000),
+      created:now(),kind,priority:book||flow?4:fee?3:detail?2:kind==='discovery'?1:0,maxQueueMs:book?10000:flow?60000:fee?180000:detail?60000:Math.max(12000,maxIntervalMs+8000),
       // Live quotes are never served from a cache. Settlement details may be shared.
-      cacheMs:fee||book?0:detail?60000:0}));
+      cacheMs:fee||book||flow?0:detail?60000:0}));
     pending.set(path,promise);void drain();return promise;
   }
   function status(){return {...counters,queued:queue.length,inFlight:pending.size,

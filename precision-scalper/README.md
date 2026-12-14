@@ -93,3 +93,10 @@ of the best ask, and what spending $100 would have paid on average. Table `preci
 Load control: at most one public order book read per market per 60 s and one per 5 s tick, only when the shared reader's queue is empty and
 no cool-down is active, at the lowest priority (a quote or settlement read always goes first). A read can still delay the next quote poll by
 one pacing slot, so switch the flag off if `/api/status` shows `quotes` going stale. No orders, no account access.
+
+## v1.9.7 settlement value and closing trade flow (research only, default off)
+
+`SCALPER_SETTLE_FLOW=true` records, once per market after Kalshi finalizes it, the official settlement value (`expiration_value`), strike,
+rules text, and every trade in the last 300 s before close (taker side, price, size). Table `precision_scalper_settle_flow_v197`
+(`sql/v197-settle-flow.sql`, additive). Two public reads per market, at the lowest priority, only when the shared reader queue has at most
+one job and no cool-down is active (about 8 reads per 15 minutes for 4 coins). No orders, no account access.
