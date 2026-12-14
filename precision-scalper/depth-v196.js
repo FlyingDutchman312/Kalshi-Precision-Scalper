@@ -17,7 +17,8 @@ const DEFAULTS = {
   minGapS: 60,          // at most one book read per market per this many seconds (about 3 per market)
   maxPerTick: 1,        // at most this many book reads per tick across all symbols
   maxQuoteAgeMs: 12000,
-  depthLevels: 10,
+  depthLevels: 10,      // levels stored per row
+  bookLevels: 100,      // levels requested: Kalshi's depth limit does not keep the best prices, so read the whole book
   sizeUsd: 100,         // paper sizing walked through the book
   maxBuffer: 2000,
   flushBatch: 200,
@@ -127,7 +128,7 @@ function createDepthLogger({ getMarket, fetchBook, canRead, db, symbols, now = D
       if (!canRead()) { st.deferred++; continue; }
       lastRead.set(m.ticker, t); budget--; st.reads++;
       try {
-        const resp = await fetchBook(m.ticker, cfg.depthLevels);
+        const resp = await fetchBook(m.ticker, cfg.bookLevels);
         const [row, why] = buildDepthRow(symbol, m, parseBook(resp), t, cfg);
         if (!row) { st.skipped[why] = (st.skipped[why] || 0) + 1; continue; }
         if (buffer.length >= cfg.maxBuffer) { buffer.shift(); st.dropped++; }

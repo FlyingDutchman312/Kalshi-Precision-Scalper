@@ -134,3 +134,11 @@ test('a queued order book read is served after quote reads', async () => {
   assert.ok(order[1].includes('tickers=KXETH15M-BBB'), 'quote must go before the book read');
   assert.ok(order[2].includes('/orderbook'));
 });
+
+test('requests the whole book, not just 10 levels, so the best prices are never cut off', async () => {
+  const asked = [];
+  const d = createDepthLogger({ getMarket: () => market(), symbols: ['BTC'], now: () => NOW, canRead: () => true, db: async () => {},
+    fetchBook: async (t, n) => { asked.push(n); return bookResp; } });
+  await d.tick();
+  assert.deepEqual(asked, [100]);
+});
