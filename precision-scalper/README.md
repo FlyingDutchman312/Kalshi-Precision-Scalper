@@ -83,3 +83,13 @@ Baseline may lack model probabilities. Model-dependent strategies require
 complete pairs. See the dashboard for the fixed research thresholds. These
 thresholds are provisional criteria for research review. The report cannot
 promote a strategy, alter collection policies, or place orders.
+
+## v1.9.6 order book depth logging (research only, default off)
+
+`SCALPER_DEPTH_LOG=true` (with `SCALPER_DEPTH_SYMBOLS`, default BTC,ETH,SOL,XRP) records, for a favorite priced 80-97 cents in its last
+180 s, the YES/NO asks you could lift (Kalshi only returns bids, so asks are `1 - opposite bid`), the contracts available within 1 and 3 cents
+of the best ask, and what spending $100 would have paid on average. Table `precision_scalper_depth_v196` (`sql/v196-depth.sql`, additive).
+
+Load control: at most one public order book read per market per 60 s and one per 5 s tick, only when the shared reader's queue is empty and
+no cool-down is active, at the lowest priority (a quote or settlement read always goes first). A read can still delay the next quote poll by
+one pacing slot, so switch the flag off if `/api/status` shows `quotes` going stale. No orders, no account access.
