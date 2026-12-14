@@ -79,3 +79,21 @@ test('no order path', () => {
   const src = fs.readFileSync(require.resolve('./settle-flow-v197'), 'utf8');
   assert.ok(!/portfolio|\/orders|createOrder|placeOrder/i.test(src));
 });
+
+test('follows the cursor across pages and records whether the history is complete', async () => {
+  let t = CLOSE + 200000; const paths = []; const rows = [];
+  const pages = [{ trades: [tr(5, 0.97, 2, 'yes')], cursor: 'abc=' }, { trades: [tr(50, 0.9, 3, 'no')], cursor: '' }];
+  const f = createSettleFlow({ getMarket: () => ({ ticker: T, close: new Date(CLOSE).toISOString() }), symbols: ['BTC'], now: () => t,
+    canRead: () => true, db: async (p, m, row) => rows.push(row),
+    get: async p => { paths.push(p); return p.startsWith('/markets/trades') ? pages.shift() : { market: fin() }; } });
+  f.observe(); await f.work();
+  assert.match(paths[2], /&cursor=abc%3D$/);
+  assert.equal(rows[0].trades_n, 2); assert.equal(rows[0].trade_pages, 2); assert.equal(rows[0].trades_complete, true);
+});
+
+test('the reader accepts an encoded cursor on the trade-history path', async () => {
+  const reader = createKalshiReader({ fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({}), headers: { get: () => null } }),
+    sleep: async () => {}, intervalMs: 0, maxIntervalMs: 0 });
+  await reader.get('/markets/trades?ticker=' + T + '&min_ts=1797200000&max_ts=1797200300&limit=1000&cursor=abc%3D', { independent: true });
+  await assert.rejects(reader.get('/markets/trades?ticker=' + T + '&min_ts=1797200000&max_ts=1797200300&limit=1000&cursor=a/b'), /Only public market GET paths/);
+});
