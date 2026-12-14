@@ -74,7 +74,7 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
     // Research-only order book read for one 15-minute crypto market; lowest priority, never cached.
     const book=typeof path==='string'&&/^\/markets\/KX(?:BTC|ETH|SOL|XRP|BNB|DOGE)15M-[A-Z0-9-]+\/orderbook\?depth=\d{1,3}$/.test(path);
     // Research-only trade history for one 15-minute crypto market after it closed; lowest priority, never cached.
-    const flow=typeof path==='string'&&/^\/markets\/trades\?ticker=KX(?:BTC|ETH|SOL|XRP|BNB|DOGE)15M-[A-Z0-9-]+&min_ts=\d{10}&max_ts=\d{10}&limit=\d{1,4}$/.test(path);
+    const flow=typeof path==='string'&&/^\/markets\/trades\?ticker=KX(?:BTC|ETH|SOL|XRP|BNB|DOGE)15M-[A-Z0-9-]+&min_ts=\d{10}&max_ts=\d{10}&limit=\d{1,4}(?:&cursor=[A-Za-z0-9%_.-]{1,400})?$/.test(path);
     if(typeof path!=='string'||(!fee&&!book&&!flow&&!/^\/markets(?:\?|\/)[A-Za-z0-9%_=&,.-]+$/.test(path) && !/^\/historical\/markets\/KX[A-Z0-9-]+$/.test(path)))
       return Promise.reject(Error('Only public market GET paths are allowed'));
     for(const [key,value] of cache)if(value.expires<=now())cache.delete(key);

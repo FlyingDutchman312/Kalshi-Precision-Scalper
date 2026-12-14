@@ -13,7 +13,8 @@ const DEFAULTS = {
   giveUpAfterMs: 3600000,    // stop retrying a market an hour after its close
   retryMs: 120000,
   flowWindowS: 300,          // trades in the last 5 minutes before close
-  maxTrades: 1000,           // one page; markets near close rarely exceed this
+  maxTrades: 1000,           // trades per page
+  maxPages: 8,               // busy markets trade more than 1,000 times in the last 5 minutes
   keepTrades: 60,            // stored in full (the rest are summarised)
   maxPending: 400,
 };
@@ -94,8 +95,16 @@ function createSettleFlow({ getMarket, symbols, get, canRead, db, now = Date.now
       const m = detail && detail.market;
       if (!m || m.status !== 'finalized') { st.notFinal++; return; }
       const minTs = Math.floor(p.close / 1000) - cfg.flowWindowS, maxTs = Math.floor(p.close / 1000);
-      const flow = await get('/markets/trades?ticker=' + ticker + '&min_ts=' + minTs + '&max_ts=' + maxTs + '&limit=' + cfg.maxTrades, { independent: true });
-      const [row, why] = buildRow(p.symbol, m, flow, p.close, now(), cfg);
+      const base = '/markets/trades?ticker=' + ticker + '&min_ts=' + minTs + '&max_ts=' + maxTs + '&limit=' + cfg.maxTrades;
+      const all = []; let cursor = null, pages = 0, complete = false;
+      while (pages < cfg.maxPages) {
+        const page = await get(base + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), { independent: true });
+        pages++; all.push(...((page && page.trades) || []));
+        cursor = page && typeof page.cursor === 'string' && page.cursor ? page.cursor : null;
+        if (!cursor || !((page && page.trades) || []).length) { complete = true; break; }
+      }
+      const [row, why] = buildRow(p.symbol, m, { trades: all }, p.close, now(), cfg);
+      if (row) { row.trade_pages = pages; row.trades_complete = complete; }
       if (!row) { st.errors++; st.lastError = why; pending.delete(ticker); return; }
       await db('?on_conflict=ticker', 'POST', row, TABLE);
       pending.delete(ticker); st.written++; st.lastWriteAt = row.checked_at;
