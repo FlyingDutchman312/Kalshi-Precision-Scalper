@@ -1,5 +1,5 @@
 # Precision Scalper V1.0
-Standalone research-only market scanner. No order endpoints or Kalshi credentials. Node 22+, no dependencies. `npm test`, `npm start`, then http://localhost:3000.
+Standalone research-only market scanner. No order endpoints. Kalshi credentials are optional and used only to sign public market reads (see v1.9.8). Node 22+, no dependencies. `npm test`, `npm start`, then http://localhost:3000.
 
 Deploy: create a new private GitHub repo, upload these files at the root (keep public/index.html in public). Create a new Supabase project or run schema.sql in an existing project's SQL editor; this creates only a new isolated table. In Render create a Web Service from the repo, build command `npm install`, start `npm start`. Set SUPABASE_URL to project URL and SUPABASE_SERVICE_ROLE_KEY to server-side legacy service_role key. Never commit keys. Optional environment settings MIN_PRICE_CENTS=90, MAX_PRICE_CENTS=96, WINDOW_SECONDS=180, MAX_SPREAD_CENTS=2. Use always-on hosting for continuous collection; free services may sleep. Dashboard is public and contains market data and observation history only; do not add private account information. Without storage the live scanner works but no observations are saved.
 
@@ -100,3 +100,18 @@ one pacing slot, so switch the flag off if `/api/status` shows `quotes` going st
 rules text, and every trade in the last 300 s before close (taker side, price, size). Table `precision_scalper_settle_flow_v197`
 (`sql/v197-settle-flow.sql`, additive). Two public reads per market, at the lowest priority, only when the shared reader queue has at most
 one job and no cool-down is active (about 8 reads per 15 minutes for 4 coins). No orders, no account access.
+
+## v1.9.8 optional signed market reads (default off)
+
+Unsigned reads share the host's outbound address and were being rate limited, leaving gaps in the logs. With an API key, the same
+market GETs are signed and the reader runs faster: one request per 2 s (8 s at most) with a 5-60 s backoff, instead of 8-30 s and
+30-300 s. No new paths are allowed and nothing but GET is ever signed.
+
+1. Create a Kalshi API key with **read access only** (`scopes: ["read"]`). Kalshi's default is full read and write, and the app
+   cannot check which you chose.
+2. In Render set `KALSHI_API_KEY_ID`, plus either `KALSHI_API_PRIVATE_KEY` (the PEM text) or `KALSHI_API_PRIVATE_KEY_FILE`
+   (path to a secret file, for example `/etc/secrets/kalshi.key`). RSA and Ed25519 keys both work.
+3. After the restart, `/api/status` should show `kalshiReads.signed: true` and `authError: null`.
+
+If the key does not load, or Kalshi answers 401/403, the reader continues unsigned at the old pace and reports why in
+`kalshiReads.authError`. To switch off, remove the variables.

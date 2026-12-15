@@ -3,8 +3,13 @@
 // One public GET queue for discovery and settlement. No account/order access.
 function createKalshiReader({fetchImpl=fetch, now=Date.now,
   sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)), random=Math.random,
-  intervalMs=1000, maxIntervalMs=8000, backoffBaseMs=10000, backoffMaxMs=120000, coordinatedPacing=false}={}) {
+  intervalMs=1000, maxIntervalMs=8000, backoffBaseMs=10000, backoffMaxMs=120000, coordinatedPacing=false,
+  signer=null, signerError=null, signedPacing={}}={}) {
   const base='https://external-api.kalshi.com/trade-api/v2';
+  // Signed requests may run on a faster pace. If Kalshi rejects the key, drop back to the unsigned pace for good.
+  const unsignedPacing={intervalMs,maxIntervalMs,backoffBaseMs,backoffMaxMs};
+  let authError=signerError;
+  if(signer)({intervalMs,maxIntervalMs,backoffBaseMs,backoffMaxMs}={...unsignedPacing,...signedPacing});
   const pending=new Map(), cache=new Map(), queue=[];
   const counters={requests:0,rateLimited:0,cacheHits:0,coalesced:0,deferred:0,expired:0,discovery:0,quotes:0,settlement:0,feeMetadata:0,depthBook:0,tradeFlow:0,fairSettlementSlots:0};
   let running=false, nextRequestAt=0, blockedUntil=0, strikes=0;
@@ -14,6 +19,11 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
   function limited() {
     const e=new Error('Kalshi HTTP 429; shared backoff active');
     e.code='KALSHI_RATE_LIMIT';e.retryAt=new Date(blockedUntil).toISOString();return e;
+  }
+  function dropSigner(reason) {
+    signer=null;authError=reason;
+    ({intervalMs,maxIntervalMs,backoffBaseMs,backoffMaxMs}=unsignedPacing);
+    adaptiveIntervalMs=Math.max(intervalMs,adaptiveIntervalMs);
   }
   async function drain() {
     if(running)return;running=true;
@@ -33,9 +43,17 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
           if(job.kind==='feeMetadata'){if(now()-lastFeeRequestAt<600000)throw Error('Fee slot not due');lastFeeRequestAt=now();}
           if(job===fair){lastFairSettlementAt=now();counters.fairSettlementSlots++;}
           nextRequestAt=now()+adaptiveIntervalMs;counters.requests++;counters[job.kind]++;
-          const response=await fetchImpl(base+job.path,{
-            headers:{Accept:'application/json','User-Agent':'PrecisionScalperResearch/1.4.1'},
+          const send=signed=>fetchImpl(base+job.path,{
+            headers:{Accept:'application/json','User-Agent':'PrecisionScalperResearch/1.4.1',...signed},
             redirect:'error', signal:AbortSignal.timeout(8000)});
+          let signed=null;
+          if(signer)try{signed=signer.headers(job.path);}catch{dropSigner('Kalshi request signing failed');}
+          let response=await send(signed);
+          if(signed&&(response.status===401||response.status===403)) {
+            dropSigner(`Kalshi rejected the API key (HTTP ${response.status})`);
+            await sleep(intervalMs);nextRequestAt=now()+adaptiveIntervalMs;counters.requests++;counters[job.kind]++;
+            response=await send(null);
+          }
           if(response.status===429) {
             counters.rateLimited++;strikes++;successes=0;adaptiveIntervalMs=Math.min(Math.max(intervalMs,maxIntervalMs),Math.max(intervalMs,adaptiveIntervalMs*1.5));nextRequestAt=Math.max(nextRequestAt,now()+adaptiveIntervalMs);
             // Kalshi normally omits Retry-After. Respect it if a proxy supplies it.
@@ -91,7 +109,7 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
       cacheMs:fee||book||flow?0:detail?60000:0}));
     pending.set(path,promise);void drain();return promise;
   }
-  function status(){return {...counters,queued:queue.length,inFlight:pending.size,
+  function status(){return {...counters,signed:!!signer,authError,queued:queue.length,inFlight:pending.size,
     intervalMs,maxIntervalMs,adaptiveIntervalMs,cooldownUntil:now()<blockedUntil?new Date(blockedUntil).toISOString():null,
     lastRateLimitAt,lastSuccessAt,consecutiveSuccesses:successes,backoffStrikes:strikes,pacingRecoveries,cooldownReason:now()<blockedUntil?cooldownReason:null,nextRequestAt:new Date(nextRequestAt).toISOString()};}
   return {get,status};
