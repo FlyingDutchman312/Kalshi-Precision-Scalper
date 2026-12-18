@@ -57,7 +57,7 @@ async function quoteResearch(symbol){
 }
 const durable=require('./durable-settlement').createDurable({db,get,maxMarkets:1});
 const diagnostics192=require('./gate-diagnostics-v192').createDiagnostics({enabled:configured&&process.env.SCALPER_V192_DIAGNOSTICS==='true',write:args=>paperRpc('scalper_gate_batch_v192',args)});
-const multiWorker=require('./paper-worker-v189').createMultiWorker({enabled:configured&&process.env.SCALPER_V189_PAPER_ONLY==='true'&&process.env.SCALPER_V192_DIAGNOSTICS!=='true',diagnosticsOnly:configured&&process.env.SCALPER_V192_DIAGNOSTICS==='true',rpc:paperRpc,db,durable,diagnostics:diagnostics192,shadowCandidate:c=>execution193.candidate(c)});
+const multiWorker=require('./paper-worker-v189').createMultiWorker({enabled:configured&&process.env.SCALPER_V189_PAPER_ONLY==='true',diagnosticsOnly:configured&&process.env.SCALPER_V192_DIAGNOSTICS==='true'&&process.env.SCALPER_V189_PAPER_ONLY!=='true',rpc:paperRpc,db,durable,diagnostics:diagnostics192,shadowCandidate:c=>execution193.candidate(c)});
 if(configured&&process.env.SCALPER_V192_DIAGNOSTICS==='true')setInterval(()=>void diagnostics192.flush(),60000);
 setInterval(()=>{void multiWorker.refresh();},60000);
 tradeFeed.start();setInterval(tradeFeed.watchdog,5000);quoteFeed.start();setInterval(()=>{quoteFeed.watchdog();for(const s of ['BNB','DOGE'])void quoteResearch(s);},2000);
