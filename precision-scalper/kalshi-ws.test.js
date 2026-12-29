@@ -224,3 +224,14 @@ test('once any probe has succeeded, later probe failures do not switch to refres
   h.recv({ type: 'orderbook_snapshot', sid: 7, seq: 1, sending_ts_ms: h.at(), msg: { market_ticker: T, no_dollars_fp: [['0.8', '1']] } });
   failProbes(h, 5); assert.equal(h.feed.status().probeMode, 'get_snapshot'); assert.equal(p.cmd, 'update_subscription');
 });
+
+test('defaults keep six hot markets under the 1 s rule; the control trace records commands and replies', () => {
+  const h = ready(); const lim = h.feed.status().limits;
+  assert.ok(6 * 1000 / lim.keepaliveMs <= lim.maxProbesPerSecond, 'probe budget covers 6 markets');
+  assert.ok(lim.refreshTimeoutMs <= 1500);
+  h.adv(800); h.feed.tick(); const p = h.sock().sent.at(-1);
+  h.recv({ type: 'error', id: p.id, msg: { code: 7, msg: 'Unknown subscription ID' } });
+  const tr = h.feed.status().trace;
+  assert.deepEqual(tr.at(-2).params.sids, [7]); assert.equal(tr.at(-2).out, 'update_subscription');
+  assert.deepEqual({ in: tr.at(-1).in, id: tr.at(-1).id, code: tr.at(-1).code }, { in: 'error', id: p.id, code: 7 });
+});

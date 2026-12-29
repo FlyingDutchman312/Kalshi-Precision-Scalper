@@ -78,8 +78,8 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
   setTimer = (f, ms) => setInterval(f, ms), clearTimer = clearInterval, label = 'production',
   maxAgeMs = 1000, maxLagMs = 1000, minLagSamples = 5, keepaliveMs = 700, hotWindowS = 240, requireExchangeTime = true,
   connectTimeoutMs = 10000, idleProbeMs = 10000, deadSocketMs = 25000, unsyncedResubscribeMs = 10000,
-  probeFailLimit = 20, probeRetryMs = 60000, refreshTimeoutMs = 3000,
-  maxProbesPerSecond = 5, statsWindowMs = 60000, reconnectBaseMs = 1000, reconnectMaxMs = 30000, autoStart = true } = {}) {
+  probeFailLimit = 20, probeRetryMs = 60000, refreshTimeoutMs = 1200, traceSize = 40,
+  maxProbesPerSecond = 15, statsWindowMs = 60000, reconnectBaseMs = 1000, reconnectMaxMs = 30000, autoStart = true } = {}) {
   if (url !== PROD_URL && url !== DEMO_URL) throw Error('Unknown Kalshi WebSocket host');
   const tracked = new Map();        // ticker -> state
   const bySid = new Map();          // sid -> ticker
@@ -92,7 +92,10 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
   let ws = null, nextId = 1, timer = null, reconnectAt = 0, failures = 0, probeTimes = [], stopped = !autoStart, connectStartedAt = 0, lastProbeTrialAt = 0;
 
   const state = t => tracked.get(t);
-  function send(obj) { if (ws && st.connected) { try { ws.send(JSON.stringify(obj)); return true; } catch (e) { st.errors++; st.lastError = e.message; } } return false; }
+  // v1.9.11: the last few control commands and Kalshi's replies, so refused commands can be diagnosed from /api/health.
+  const trace = [];
+  const traceAdd = e => { trace.push({ at: now(), ...e }); if (trace.length > traceSize) trace.shift(); };
+  function send(obj) { if (obj && obj.cmd) traceAdd({ out: obj.cmd, id: obj.id, params: { ...obj.params, channels: undefined, use_yes_price: undefined } }); if (ws && st.connected) { try { ws.send(JSON.stringify(obj)); return true; } catch (e) { st.errors++; st.lastError = e.message; } } return false; }
   function subscribe(ticker) {
     const s = state(ticker); if (!s || !st.connected) return;
     const id = nextId++; pendingCmd.set(id, { ticker, kind: 'subscribe', at: now() });
@@ -132,6 +135,7 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
   function onMessage(raw) {
     const t = now(); st.messages++; st.lastFrameAt = t;
     let m; try { m = JSON.parse(typeof raw === 'string' ? raw : String(raw)); } catch { st.errors++; return; }
+    if (m.type !== 'orderbook_snapshot' && m.type !== 'orderbook_delta') traceAdd({ in: m.type, id: m.id, sid: m.sid ?? m.msg?.sid, code: m.msg?.code, msg: m.type === 'error' ? m.msg?.msg : undefined });
     if (m.type === 'subscribed') {
       const c = pendingCmd.get(m.id); const sid = m.msg?.sid ?? m.sid;
       if (c && c.kind === 'refresh' && Number.isFinite(Number(sid))) { pendingCmd.delete(m.id); const s = state(c.ticker); if (s && s.refreshId === m.id && s.synced) { s.nextSid = sid; } else { retire(sid); send({ id: nextId++, cmd: 'unsubscribe', params: { sids: [sid] } }); if (s && s.refreshId === m.id) { s.refreshId = null; s.refreshAt = null; } } return; }
@@ -262,7 +266,8 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
     return { ...st, tracked: tracked.size, synced: [...tracked.values()].filter(s => s.synced).length,
       exchangeLagMs: lag.summary(t), sendLagMs: sendLag.summary(t), probeRttMs: rtt.summary(t),
       books: Object.fromEntries([...tracked].map(([k, s]) => [k, { synced: s.synced, receiveAgeMs: s.confirmedAt == null ? null : t - s.confirmedAt, exchangeAgeMs: Number.isFinite(s.exchangeAt) ? t - s.exchangeAt : null }])),
-      limits: { maxAgeMs, maxLagMs, keepaliveMs, hotWindowS, requireExchangeTime, deadSocketMs, probeFailLimit, probeRetryMs, refreshTimeoutMs } };
+      trace: trace.slice(),
+      limits: { maxAgeMs, maxLagMs, keepaliveMs, hotWindowS, requireExchangeTime, deadSocketMs, probeFailLimit, probeRetryMs, refreshTimeoutMs, maxProbesPerSecond } };
   }
   function start() { stopped = false; if (!timer) timer = setTimer(tick, 250); connect(); }
   function stop() { stopped = true; if (timer) clearTimer(timer); timer = null; if (ws) { const w = ws; ws = null; st.connected = false; try { w.close(); } catch {} } }
