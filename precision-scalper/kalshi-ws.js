@@ -77,9 +77,10 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
   const tracked = new Map();        // ticker -> state
   const bySid = new Map();          // sid -> ticker
   const pendingCmd = new Map();     // command id -> {ticker, kind, at}
+  const retired = new Set();        // sids we unsubscribed: their late messages are ignored, never adopted
   const lag = createStats(statsWindowMs), sendLag = createStats(statsWindowMs), rtt = createStats(statsWindowMs);
   const st = { label, url, connected: false, connects: 0, disconnects: 0, messages: 0, snapshots: 0, deltas: 0, gaps: 0,
-    probes: 0, resubscribes: 0, watchdogDrops: 0, errors: 0, lastError: null, lastFrameAt: null, authError: signer ? null : 'No Kalshi API key: WebSocket feed needs one' };
+    probes: 0, probeErrors: 0, staleSidMessages: 0, resubscribes: 0, watchdogDrops: 0, errors: 0, lastError: null, lastFrameAt: null, authError: signer ? null : 'No Kalshi API key: WebSocket feed needs one' };
   let ws = null, nextId = 1, timer = null, reconnectAt = 0, failures = 0, probeTimes = [], stopped = !autoStart, connectStartedAt = 0;
 
   const state = t => tracked.get(t);
@@ -90,7 +91,8 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
     s.synced = false; s.sid = null; s.subscribing = id; s.subscribedAt = now();
     send({ id, cmd: 'subscribe', params: { channels: ['orderbook_delta'], market_ticker: ticker, use_yes_price: false } });
   }
-  function unsubscribe(s) { if (s.sid != null) { bySid.delete(s.sid); send({ id: nextId++, cmd: 'unsubscribe', params: { sids: [s.sid] } }); } s.sid = null; }
+  function retire(sid) { retired.add(sid); if (retired.size > 500) retired.delete(retired.values().next().value); }
+  function unsubscribe(s) { if (s.sid != null) { bySid.delete(s.sid); retire(s.sid); send({ id: nextId++, cmd: 'unsubscribe', params: { sids: [s.sid] } }); } s.sid = null; }
   function resync(ticker) { const s = state(ticker); if (!s) return; st.gaps++; unsubscribe(s); s.synced = false; subscribe(ticker); }
   function probe(ticker, t) {
     const s = state(ticker); if (!s || s.sid == null) return false;
@@ -98,7 +100,7 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
     if (probeTimes.length >= maxProbesPerSecond) return false;
     const id = nextId++; pendingCmd.set(id, { ticker, kind: 'probe', at: t });
     s.lastProbeAt = t; s.probeId = id; probeTimes.push(t); st.probes++;
-    return send({ id, cmd: 'update_subscription', params: { sid: s.sid, market_tickers: [ticker], action: 'get_snapshot' } });
+    return send({ id, cmd: 'update_subscription', params: { sids: [s.sid], market_tickers: [ticker], action: 'get_snapshot' } });
   }
 
   function onMessage(raw) {
@@ -106,14 +108,15 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
     let m; try { m = JSON.parse(typeof raw === 'string' ? raw : String(raw)); } catch { st.errors++; return; }
     if (m.type === 'subscribed') {
       const c = pendingCmd.get(m.id); const sid = m.msg?.sid ?? m.sid;
-      if (c && c.kind === 'subscribe' && Number.isFinite(Number(sid))) { pendingCmd.delete(m.id); const s = state(c.ticker); if (s && s.subscribing === m.id) { s.sid = sid; bySid.set(sid, c.ticker); } else send({ id: nextId++, cmd: 'unsubscribe', params: { sids: [sid] } }); }
+      if (c && c.kind === 'subscribe' && Number.isFinite(Number(sid))) { pendingCmd.delete(m.id); const s = state(c.ticker); if (s && s.subscribing === m.id) { s.sid = sid; bySid.set(sid, c.ticker); } else { retire(sid); send({ id: nextId++, cmd: 'unsubscribe', params: { sids: [sid] } }); } }
       return;
     }
-    if (m.type === 'error') { st.errors++; st.lastError = 'Kalshi WS error ' + (m.msg?.code ?? '') + ' ' + (m.msg?.msg ?? ''); const c = pendingCmd.get(m.id); if (c) { pendingCmd.delete(m.id); if (c.kind === 'subscribe') setTimeout(() => { if (state(c.ticker) && !state(c.ticker).synced) subscribe(c.ticker); }, 2000).unref?.(); } return; }
+    if (m.type === 'error') { st.errors++; st.lastError = 'Kalshi WS error ' + (m.msg?.code ?? '') + ' ' + (m.msg?.msg ?? ''); const c = pendingCmd.get(m.id); if (c && c.kind === 'probe') { pendingCmd.delete(m.id); st.probeErrors++; const ps = state(c.ticker); if (ps && ps.probeId === m.id) resync(c.ticker); return; } if (c) { pendingCmd.delete(m.id); if (c.kind === 'subscribe') setTimeout(() => { if (state(c.ticker) && !state(c.ticker).synced) subscribe(c.ticker); }, 2000).unref?.(); } return; }
     if (m.type !== 'orderbook_snapshot' && m.type !== 'orderbook_delta') return;
     const msg = m.msg || {}; const ticker = msg.market_ticker; const s = state(ticker);
     if (!s) return;
-    if (m.sid != null && s.sid == null && s.subscribing != null) { s.sid = m.sid; bySid.set(m.sid, ticker); }
+    if (m.sid != null && retired.has(m.sid)) { st.staleSidMessages++; return; }   // late message from an old subscription
+    if (m.type === 'orderbook_snapshot' && m.sid != null && s.sid == null && s.subscribing != null) { s.sid = m.sid; bySid.set(m.sid, ticker); }
     if (m.sid != null && s.sid != null && m.sid !== s.sid) return;   // stale subscription
     const exch = num(msg.ts_ms ?? m.sending_ts_ms), sent = num(m.sending_ts_ms);
     if (Number.isFinite(exch)) lag.add(t, t - exch);
