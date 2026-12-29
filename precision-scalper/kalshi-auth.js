@@ -5,7 +5,7 @@ const crypto=require('node:crypto'),fs=require('node:fs');
 const PREFIX='/trade-api/v2';
 
 // Returns {signer, error}. Both null when nothing is configured. Error text never contains key material.
-function createSigner(env=process.env,{now=Date.now,readFile=p=>fs.readFileSync(p,'utf8')}={}){
+function createSigner(env=process.env,{now=Date.now,readFile=p=>fs.readFileSync(p,'utf8'),allowWrites=false}={}){
   const id=(env.KALSHI_API_KEY_ID||'').trim();
   const inline=env.KALSHI_API_PRIVATE_KEY||'',file=env.KALSHI_API_PRIVATE_KEY_FILE||'';
   if(!id&&!inline&&!file)return {signer:null,error:null};
@@ -15,12 +15,26 @@ function createSigner(env=process.env,{now=Date.now,readFile=p=>fs.readFileSync(
   catch{return {signer:null,error:'Kalshi private key could not be loaded'};}
   const type=key.asymmetricKeyType;
   if(type!=='rsa'&&type!=='ed25519')return {signer:null,error:'Kalshi private key must be RSA or Ed25519'};
-  return {error:null,signer:{headers(path){
+  // Kalshi signs timestamp + METHOD + full request path without the query string.
+  const sign=(method,fullPath)=>{
     const timestamp=String(now());
-    const message=Buffer.from(timestamp+'GET'+PREFIX+path.split('?')[0],'utf8');
+    const message=Buffer.from(timestamp+method+fullPath.split('?')[0],'utf8');
     const signature=type==='ed25519'?crypto.sign(null,message,key):
       crypto.sign('sha256',message,{key,padding:crypto.constants.RSA_PKCS1_PSS_PADDING,saltLength:crypto.constants.RSA_PSS_SALTLEN_DIGEST});
     return {'KALSHI-ACCESS-KEY':id,'KALSHI-ACCESS-TIMESTAMP':timestamp,'KALSHI-ACCESS-SIGNATURE':signature.toString('base64')};
-  }}};
+  };
+  const signer={
+    headers(path){return sign('GET',PREFIX+path);},
+    // WebSocket handshake: GET /trade-api/ws/v2 (market-data reads only).
+    websocket(){return sign('GET','/trade-api/ws/v2');},
+  };
+  // Write signing exists only on the demo signer; the demo trader pins its own host. This module never sends anything.
+  if(allowWrites)signer.request=(method,path)=>{if(!['GET','POST','DELETE'].includes(method))throw Error('Unsupported method');return sign(method,PREFIX+path);};
+  return {error:null,signer};
 }
-module.exports={createSigner};
+// Separate demo-exchange credentials. Production keys never load here, and demo keys never sign production reads.
+function createDemoSigner(env=process.env,opts={}){
+  return createSigner({KALSHI_API_KEY_ID:env.KALSHI_DEMO_API_KEY_ID,KALSHI_API_PRIVATE_KEY:env.KALSHI_DEMO_API_PRIVATE_KEY,
+    KALSHI_API_PRIVATE_KEY_FILE:env.KALSHI_DEMO_API_PRIVATE_KEY_FILE},{...opts,allowWrites:true});
+}
+module.exports={createSigner,createDemoSigner};
