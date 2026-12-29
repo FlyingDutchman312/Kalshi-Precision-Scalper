@@ -144,6 +144,23 @@ Known limits: decisions still run from the 2 s spot poll, so reaction to spot mo
 entries; it cannot make them cheaper than the book). Paper fills assume the whole visible depth is still there when the
 order would arrive; the demo-exchange path (v1.9.9) measures that.
 
+## V1.9.10 order-book freshness checks that don't tear books down
+
+Live status after v1.9.9 showed Kalshi refusing nearly every `get_snapshot` freshness probe ("error 7 Unknown
+subscription ID": 38,138 of 38,206 on production, 30,007 of 51,171 on demo, with no successful round trip). Each refusal
+resynced the book (cancel, resubscribe, wait for a new snapshot), so books were unsynced for seconds at a time: 5,430
+live-book paper checks were skipped as `BOOK_NOT_SYNCED`, and the demo mirror skipped half its entries the same way.
+
+- Subscriptions now use `market_tickers: [ticker]`, the form Kalshi documents for `get_snapshot`.
+- A refused probe no longer touches the book: its delta chain is intact, so only its age decides whether it can be quoted.
+- If 20 probes in a row fail with none succeeding, the feed switches to make-before-break refreshes: a second
+  subscription is opened for the market, its snapshot becomes the book, and the old subscription is then cancelled. The
+  book stays quotable throughout. One probe is retried each minute, and a success switches back.
+- `/api/health` shows `probeMode`, `probeOk`, `probeFailStreak`, `lastProbeError`, `errorsByCode`, `refreshes` and
+  `refreshTimeouts` for each feed (`liveBook198` and `demoOrders199.demoBook`).
+
+The 1-second freshness rule is unchanged.
+
 ## V1.9.9 Kalshi DEMO-exchange orders (fake money)
 
 Mirrors each accepted v198 live-book paper entry onto Kalshi's demo exchange as one small immediate-or-cancel limit

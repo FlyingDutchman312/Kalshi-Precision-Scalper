@@ -29,7 +29,7 @@ test('connects with signed headers and subscribes each tracked market to orderbo
   const h = harness(); h.feed.track(T, new Date(h.at() + 600000).toISOString()); h.open();
   assert.equal(h.sock().url, PROD_URL); assert.equal(h.sock().init.headers['KALSHI-ACCESS-KEY'], 'k');
   const sub = h.sock().sent[0];
-  assert.deepEqual(sub.params, { channels: ['orderbook_delta'], market_ticker: T, use_yes_price: false });
+  assert.deepEqual(sub.params, { channels: ['orderbook_delta'], market_tickers: [T], use_yes_price: false });
   assert.equal(h.feed.track('NOT-A-TICKER'), false);
 });
 test('without a key nothing connects and quotes refuse', () => {
@@ -149,10 +149,78 @@ test('after a resync, late messages from the old subscription are ignored, never
   h.adv(800); h.feed.tick();
   const p = h.sock().sent.at(-1); assert.equal(p.cmd, 'update_subscription'); assert.deepEqual(p.params.sids, [8]);
 });
-test('a probe answered with an error resyncs that book instead of failing silently', () => {
+test('a refused probe keeps an intact book (no unsubscribe/resubscribe churn) and records the error', () => {
   const h = ready(); h.adv(800); h.feed.tick();
   const p = h.sock().sent.at(-1); assert.equal(p.cmd, 'update_subscription'); assert.deepEqual(p.params, { sids: [7], market_tickers: [T], action: 'get_snapshot' });
-  h.recv({ type: 'error', id: p.id, msg: { code: 7, msg: 'Unknown subscription ID' } });
-  assert.equal(h.feed.status().probeErrors, 1); assert.equal(h.feed.quote(T, 'yes').reason, 'BOOK_NOT_SYNCED');
-  assert.deepEqual(h.sock().sent.slice(-2).map(x => x.cmd), ['unsubscribe', 'subscribe']);
+  const before = h.sock().sent.length;
+  h.recv({ type: 'error', id: p.id, sid: 7, msg: { code: 7, msg: 'Unknown subscription ID' } });
+  const st = h.feed.status();
+  assert.equal(st.probeErrors, 1); assert.equal(st.gaps, 0); assert.deepEqual(st.errorsByCode, { 7: 1 }); assert.match(st.lastProbeError, /Unknown subscription ID/);
+  assert.equal(h.sock().sent.length, before, 'nothing sent in response');
+  assert.equal(h.feed.status().books[T].synced, true);
+  // The book is old (800 ms + no confirmation), so it is stale, but a delta re-confirms it without any resync.
+  h.adv(300); assert.equal(h.feed.quote(T, 'yes').reason, 'BOOK_STALE');
+  h.recv({ type: 'orderbook_delta', sid: 7, seq: 2, msg: { market_ticker: T, price_dollars: '0.8800', delta_fp: '-146.00', side: 'no', ts_ms: h.at() } });
+  assert.equal(h.feed.quote(T, 'yes').quote.bestAsk, 0.14);
+});
+function failProbes(h, n) {
+  for (let i = 0; i < n; i++) {
+    h.adv(1000); h.feed.tick();
+    const p = [...h.sock().sent].reverse().find(x => x.cmd === 'update_subscription');
+    h.recv({ type: 'error', id: p.id, msg: { code: 7, msg: 'Unknown subscription ID' } });
+  }
+}
+test('after repeated probe failures the feed refreshes quiet books make-before-break; the book stays quotable', () => {
+  const h = ready({ probeFailLimit: 3 });
+  failProbes(h, 3);
+  assert.equal(h.feed.status().probeMode, 'refresh');
+  h.adv(1000); h.feed.tick();
+  const r = h.sock().sent.at(-1);
+  assert.equal(r.cmd, 'subscribe'); assert.deepEqual(r.params.market_tickers, [T]);
+  h.recv({ type: 'subscribed', id: r.id, msg: { channel: 'orderbook_delta', sid: 9 } });
+  // Until the new snapshot arrives the old subscription keeps the book current.
+  h.recv({ type: 'orderbook_delta', sid: 7, seq: 2, msg: { market_ticker: T, price_dollars: '0.8800', delta_fp: '-146.00', side: 'no', ts_ms: h.at() } });
+  assert.equal(h.feed.quote(T, 'yes').quote.bestAsk, 0.14);
+  h.adv(40);
+  h.recv({ type: 'orderbook_snapshot', sid: 9, seq: 1, sending_ts_ms: h.at(), msg: { market_ticker: T, no_dollars_fp: [['0.8000', '10.00']] } });
+  const q = h.feed.quote(T, 'yes').quote; assert.equal(q.bestAsk, 0.2);
+  const st = h.feed.status(); assert.equal(st.refreshes, 1); assert.equal(st.gaps, 0); assert.equal(st.probeRttMs.p50, 40);
+  assert.deepEqual(h.sock().sent.at(-1), { id: h.sock().sent.at(-1).id, cmd: 'unsubscribe', params: { sids: [7] } });
+  // Old-subscription messages are now ignored; the new one continues from its own sequence.
+  h.recv({ type: 'orderbook_delta', sid: 7, seq: 3, msg: { market_ticker: T, price_dollars: '0.8000', delta_fp: '-10.00', side: 'no', ts_ms: h.at() } });
+  assert.equal(h.feed.status().staleSidMessages, 1); assert.equal(h.feed.quote(T, 'yes').quote.bestAsk, 0.2);
+  h.recv({ type: 'orderbook_delta', sid: 9, seq: 2, msg: { market_ticker: T, price_dollars: '0.8500', delta_fp: '5.00', side: 'no', ts_ms: h.at() } });
+  assert.equal(h.feed.quote(T, 'yes').quote.bestAsk, 0.15);
+  h.adv(800); h.feed.tick(); assert.equal(h.sock().sent.at(-1).cmd, 'subscribe', 'refreshes keep going on the new sid');
+});
+test('a refresh whose snapshot arrives before its acknowledgement still swaps; a silent refresh times out and is cancelled', () => {
+  const h = ready({ probeFailLimit: 1, refreshTimeoutMs: 3000 });
+  failProbes(h, 1);
+  h.adv(1000); h.feed.tick(); let r = h.sock().sent.at(-1); assert.equal(r.cmd, 'subscribe');
+  h.recv({ type: 'orderbook_snapshot', sid: 11, seq: 1, sending_ts_ms: h.at(), msg: { market_ticker: T, no_dollars_fp: [['0.7000', '3.00']] } });
+  assert.equal(h.feed.quote(T, 'yes').quote.bestAsk, 0.3); assert.equal(h.feed.status().refreshes, 1);
+  h.recv({ type: 'subscribed', id: r.id, msg: { channel: 'orderbook_delta', sid: 11 } });   // late ack: harmless
+  h.adv(1000); h.feed.tick(); r = h.sock().sent.at(-1); assert.equal(r.cmd, 'subscribe');
+  h.recv({ type: 'subscribed', id: r.id, msg: { channel: 'orderbook_delta', sid: 12 } });
+  h.adv(3100); h.feed.tick();
+  assert.equal(h.feed.status().refreshTimeouts, 1);
+  assert.ok(h.sock().sent.some(x => x.cmd === 'unsubscribe' && x.params.sids[0] === 12), 'the unanswered second subscription is cancelled');
+  assert.equal(h.feed.status().books[T].synced, true);
+});
+test('in refresh mode one probe is retried every probeRetryMs; a successful probe switches back to probes', () => {
+  const h = ready({ probeFailLimit: 2, probeRetryMs: 6000 });
+  failProbes(h, 2); assert.equal(h.feed.status().probeMode, 'refresh');
+  let probes = h.feed.status().probes;
+  for (let i = 0; i < 4; i++) { h.adv(1000); h.feed.tick(); const r = h.sock().sent.at(-1); if (r.cmd === 'subscribe') h.recv({ type: 'orderbook_snapshot', sid: 20 + i, seq: 1, sending_ts_ms: h.at(), msg: { market_ticker: T, no_dollars_fp: [['0.8', '1']] } }); }
+  assert.equal(h.feed.status().probes, probes, 'no probes inside the retry interval');
+  h.adv(2100); h.feed.tick();
+  const p = h.sock().sent.at(-1); assert.equal(p.cmd, 'update_subscription');
+  h.adv(30); h.recv({ type: 'orderbook_snapshot', sid: p.params.sids[0], seq: 1, sending_ts_ms: h.at(), msg: { market_ticker: T, no_dollars_fp: [['0.8', '1']] } });
+  const st = h.feed.status(); assert.equal(st.probeMode, 'get_snapshot'); assert.equal(st.probeOk, 1); assert.equal(st.probeFailStreak, 0);
+});
+test('once any probe has succeeded, later probe failures do not switch to refresh mode', () => {
+  const h = ready({ probeFailLimit: 2 });
+  h.adv(800); h.feed.tick(); const p = h.sock().sent.at(-1);
+  h.recv({ type: 'orderbook_snapshot', sid: 7, seq: 1, sending_ts_ms: h.at(), msg: { market_ticker: T, no_dollars_fp: [['0.8', '1']] } });
+  failProbes(h, 5); assert.equal(h.feed.status().probeMode, 'get_snapshot'); assert.equal(p.cmd, 'update_subscription');
 });
