@@ -106,3 +106,48 @@ test('disabled mirror does nothing', async () => {
   const m = createDemoMirror({ enabled: false, trader: null, demoFeed: null, rpc: async () => { throw Error('no'); }, db: async () => { throw Error('no'); } });
   assert.equal(await m.onEntry({}), false); await m.refresh(); assert.equal(m.status().enabled, false);
 });
+
+// Review follow-ups
+test('orders use their own lane: a slow read in flight does not delay a POST; a past deadline sends nothing', async () => {
+  const signer = createDemoSigner({ KALSHI_DEMO_API_KEY_ID: 'd', KALSHI_DEMO_API_PRIVATE_KEY: pem }).signer;
+  let clock = 1800000000000, releaseGet; const seen = [];
+  const trader = createDemoTrader({ signer, now: () => clock, sleep: async ms => { clock += ms; }, fetchImpl: async (url, init) => {
+    seen.push(init.method);
+    if (init.method === 'GET') await new Promise(r => { releaseGet = r; });
+    return { ok: true, status: 200, json: async () => ({ order: { order_id: 'o1', status: 'executed', fill_count_fp: '1.00' } }) };
+  } });
+  const g = trader.order('abc');
+  await new Promise(r => setImmediate(r));
+  const r = await trader.placeIoc({ ticker: T, side: 'yes', count: 1, limit: .5, clientOrderId: clientId('m', T), deadline: clock + 1000 });
+  assert.equal(r.order.orderId, 'o1'); assert.deepEqual(seen, ['GET', 'POST']);
+  releaseGet(); await g;
+  await assert.rejects(trader.placeIoc({ ticker: T, side: 'yes', count: 1, limit: .5, clientOrderId: clientId('n', T), deadline: clock - 1 }), e => e.notSent && e.definitelyRejected);
+  assert.deepEqual(seen, ['GET', 'POST']);
+});
+test('the demo book is re-checked at send time; an aged or moved book is recorded as not sent', async () => {
+  let n = 0; const h = mirrorHarness({ demoQuote: undefined });
+  const quotes = [{ quote: { asks: [[0.88, 10]], bestAsk: .88, ageMs: 200 } }, { reason: 'BOOK_STALE' }];
+  const m = createDemoMirror({ enabled: true, trader: { placeIoc: async () => { n++; throw Error('must not send'); }, status: () => ({}) },
+    demoFeed: { track() {}, quote: () => quotes.shift(), status: () => ({}) }, now: () => h.entry.observedAt + 30, rpc: async () => 'RESERVED',
+    db: async (q, method, body) => { h.patches.push(body); } });
+  assert.equal(await m.onEntry(h.entry), false); assert.equal(n, 0);
+  assert.equal(h.patches[0].status, 'REJECTED'); assert.match(h.patches[0].error, /DEMO_BOOK_STALE_AT_SEND/);
+});
+test('reconcile: interrupted RESERVED rows are found by client id; one failing row does not block others; fills must catch up', async () => {
+  const clock = 1800000000000; const patches = [];
+  const mk = (ticker, status, extra = {}) => ({ strategy: 'moderate', ticker, side: 'yes', status, demo_order_id: null, client_order_id: clientId('moderate', ticker), count_requested: 5,
+    created_at: new Date(clock - 10000).toISOString(), close_at: new Date(clock + 60000).toISOString(), ...extra });
+  const A = 'KXBTC15M-A', B = 'KXETH15M-B', C = 'KXSOL15M-C';
+  const rows = [mk(A, 'RESERVED'), mk(B, 'UNKNOWN_RECONCILE'), mk(C, 'SUBMITTED', { demo_order_id: 'oc' })];
+  const trader = {
+    ordersForTicker: async t => { if (t === A) throw Error('Kalshi demo HTTP 500'); return [{ orderId: 'ob', clientOrderId: clientId('moderate', B), status: 'executed', filled: 5, cost: 4.4, fees: .05 }]; },
+    order: async () => ({ orderId: 'oc', status: 'executed', filled: 5, cost: 4.4, fees: .05 }),
+    fills: async id => (id === 'ob' ? { filled: 5, cost: 4.4, fees: .05 } : { filled: 0, cost: 0, fees: 0 }),
+    market: async () => null, status: () => ({}) };
+  const m = createDemoMirror({ enabled: true, trader, demoFeed: { track() {}, status: () => ({}) }, now: () => clock, rpc: async () => 'RESERVED',
+    db: async (q, method, body) => { if (method === 'GET') return rows; patches.push([q, body]); return null; } });
+  await m.refresh();
+  assert.equal(patches.length, 1, 'A failed alone, C waits for its fills');
+  assert.match(patches[0][0], /KXETH15M-B/); assert.equal(patches[0][1].status, 'FILLED'); assert.equal(patches[0][1].demo_order_id, 'ob');
+  assert.equal(m.status().errors, 1);
+});

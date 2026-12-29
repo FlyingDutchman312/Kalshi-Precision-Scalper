@@ -40,10 +40,13 @@ function sumFills(fills, orderId) {
 
 function createDemoTrader({ signer, fetchImpl = fetch, now = Date.now, sleep = ms => new Promise(r => setTimeout(r, ms)), minGapMs = 150 }) {
   if (!signer || typeof signer.request !== 'function') throw Error('Demo trader needs the demo signer');
-  let last = 0, chain = Promise.resolve();
-  const st = { posts: 0, gets: 0, errors: 0, lastError: null, lastAckMs: null };
-  // One request at a time, spaced, so demo reads never crowd an order.
-  function serial(fn) { const p = chain.then(async () => { const w = last + minGapMs - now(); if (w > 0) await sleep(w); last = now(); return fn(); }); chain = p.catch(() => {}); return p; }
+  const st = { posts: 0, gets: 0, errors: 0, notSent: 0, lastError: null, lastAckMs: null };
+  // Two lanes: orders never wait behind reads (Kalshi meters reads and writes separately). Each lane is serial and spaced.
+  function lane() {
+    let last = 0, chain = Promise.resolve();
+    return fn => { const p = chain.then(async () => { const w = last + minGapMs - now(); if (w > 0) await sleep(w); last = now(); return fn(); }); chain = p.catch(() => {}); return p; };
+  }
+  const readLane = lane(), orderLane = lane();
   async function call(method, path, body) {
     const headers = { Accept: 'application/json', 'User-Agent': 'PrecisionScalperDemo/1.9.9', ...signer.request(method, path) };
     if (body) headers['Content-Type'] = 'application/json';
@@ -54,15 +57,17 @@ function createDemoTrader({ signer, fetchImpl = fetch, now = Date.now, sleep = m
   }
   function get(path) {
     if (!GET_PATHS.some(re => re.test(path))) return Promise.reject(Error('Demo GET path not allowed'));
-    st.gets++; return serial(() => call('GET', path)).catch(e => { st.errors++; st.lastError = e.message; throw e; });
+    st.gets++; return readLane(() => call('GET', path)).catch(e => { st.errors++; st.lastError = e.message; throw e; });
   }
   // Exactly one POST per call, never retried here. A thrown error after sending means the outcome is unknown.
-  function placeIoc({ ticker, side, count, limit, clientOrderId }) {
+  // `deadline` (epoch ms): if the order lane reaches it later than that, nothing is sent (error.notSent).
+  function placeIoc({ ticker, side, count, limit, clientOrderId, deadline = Infinity }) {
     if (!TICKER_OK(ticker) || !['yes', 'no'].includes(side) || !Number.isInteger(count) || count < 1 || count > 25
       || !(limit > 0 && limit < 1) || !/^scalper199-[a-f0-9]{24}$/.test(clientOrderId)) return Promise.reject(Error('Invalid demo order'));
     const body = { ticker, client_order_id: clientOrderId, side, action: 'buy', count, type: 'limit', time_in_force: 'immediate_or_cancel',
       [side + '_price_dollars']: limit.toFixed(4) };
-    return serial(async () => {
+    return orderLane(async () => {
+      if (now() > deadline) { st.notSent++; const e = Error('Demo order not sent: decision too old'); e.notSent = true; e.definitelyRejected = true; throw e; }
       st.posts++; const sent = now();
       try { const data = await call('POST', '/portfolio/orders', body); const ackMs = now() - sent; st.lastAckMs = ackMs; return { order: readOrder(data?.order ?? data), ackMs, sentAt: sent }; }
       catch (e) { st.errors++; st.lastError = e.message; e.sentAt = sent; e.definitelyRejected = e.httpStatus >= 400 && e.httpStatus < 500 && e.httpStatus !== 408 && e.httpStatus !== 429; throw e; }

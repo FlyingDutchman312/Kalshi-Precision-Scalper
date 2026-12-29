@@ -28,7 +28,7 @@ create table public.scalper_demo_orders_v199 (
  created_at timestamptz not null default clock_timestamp(),
  updated_at timestamptz not null default clock_timestamp(),
  -- what the signal saw on production, and what the demo book showed when the order was sent
- prod_best_ask numeric(8,4) not null, prod_book_age_ms integer not null, prod_lag_p90_ms integer, prod_levels jsonb not null,
+ prod_best_ask numeric(8,4) not null, prod_book_age_ms integer not null check(prod_book_age_ms between 0 and 1000), prod_lag_p90_ms integer, prod_levels jsonb not null,
  demo_best_ask numeric(8,4) not null, demo_book_age_ms integer not null check(demo_book_age_ms between 0 and 1000), demo_lag_p90_ms integer, demo_levels jsonb not null,
  limit_price numeric(8,4) not null check(limit_price>0 and limit_price<1),
  count_requested integer not null check(count_requested>=1),
@@ -80,6 +80,7 @@ begin
  if p_count is null or p_count<1 or p_count>c.max_contracts then return 'SIZE'; end if;
  if p_observed_at is null or p_observed_at>now_at or p_observed_at<now_at-interval '2 seconds' or p_close_at is null or p_close_at<=now_at then return 'STALE_DECISION'; end if;
  if (p_demo->>'ageMs')::integer is null or (p_demo->>'ageMs')::integer not between 0 and 1000 then return 'STALE_DEMO_BOOK'; end if;
+ if (p_prod->>'ageMs')::integer is null or (p_prod->>'ageMs')::integer not between 0 and 1000 then return 'STALE_PROD_BOOK'; end if;
  if p_limit_price is null or p_limit_price<=0 or p_limit_price>=1 or p_limit_price>p_probability-p_edge then return 'LIMIT'; end if;
  if exists(select 1 from public.scalper_demo_orders_v199 where strategy=p_strategy and ticker=p_ticker) then return 'DUPLICATE'; end if;
  select count(*) into orders from public.scalper_demo_orders_v199 where created_at>now_at-interval '1 hour';
@@ -88,7 +89,7 @@ begin
  select coalesce(-sum(least(pnl_dollars,0)),0) into lost from public.scalper_demo_orders_v199 where settled_at>=day_start;
  -- Unresolved orders count against the cap at their full possible loss.
  select lost+coalesce(sum(count_requested*limit_price),0) into lost from public.scalper_demo_orders_v199
-  where status in ('RESERVED','SUBMITTED','UNKNOWN_RECONCILE','FILLED','PARTIAL') and created_at>=day_start;
+  where status in ('RESERVED','SUBMITTED','UNKNOWN_RECONCILE','FILLED','PARTIAL');   -- any day: still at risk until settled
  if lost+p_count*p_limit_price>c.max_daily_loss_dollars then return 'DAILY_LOSS_CAP'; end if;
  insert into public.scalper_demo_orders_v199(strategy,ticker,symbol,side,probability,edge,observed_at,close_at,created_at,updated_at,
   prod_best_ask,prod_book_age_ms,prod_lag_p90_ms,prod_levels,demo_best_ask,demo_book_age_ms,demo_lag_p90_ms,demo_levels,limit_price,count_requested,client_order_id)

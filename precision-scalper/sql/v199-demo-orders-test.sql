@@ -60,4 +60,18 @@ begin
  if public.scalper_demo_reserve_v199('volatile','XRP','KXXRP15M-D5','no',.95,.04,t,c,prod,demo,.90,1,'scalper199-000000000000000000000006')<>'HOURLY_CAP' then raise exception 'hourly cap'; end if;
 end $$;
 reset role;
+-- Review follow-ups: stale production book; an order still open from the previous day counts against today's cap.
+delete from public.scalper_demo_orders_v199;
+insert into public.scalper_demo_orders_v199(strategy,ticker,symbol,side,probability,edge,observed_at,close_at,created_at,prod_best_ask,prod_book_age_ms,prod_levels,demo_best_ask,demo_book_age_ms,demo_levels,limit_price,count_requested,client_order_id,status)
+values('moderate','KXBTC15M-YDAY','BTC','yes',.95,.04,now()-interval '1 day',now()-interval '1 day'+interval '90 seconds',now()-interval '1 day',.86,100,'[]',.87,100,'[]',.90,5,'scalper199-00000000000000000000000a','FILLED');
+update public.scalper_demo_control_v199 set max_daily_loss_dollars=5, max_orders_per_hour=30 where id=1;
+set role service_role;
+do $$
+declare t timestamptz:=clock_timestamp(); c timestamptz:=clock_timestamp()+interval '90 seconds';
+ demo jsonb:='{"bestAsk":0.87,"ageMs":300,"levels":[]}';
+begin
+ if public.scalper_demo_reserve_v199('volatile','XRP','KXXRP15M-D6','no',.95,.04,t,c,'{"bestAsk":0.86,"ageMs":1500,"levels":[]}',demo,.90,1,'scalper199-00000000000000000000000b')<>'STALE_PROD_BOOK' then raise exception 'stale prod book'; end if;
+ if public.scalper_demo_reserve_v199('volatile','XRP','KXXRP15M-D6','no',.95,.04,t,c,'{"bestAsk":0.86,"ageMs":100,"levels":[]}',demo,.90,1,'scalper199-00000000000000000000000b')<>'DAILY_LOSS_CAP' then raise exception 'prior-day open order ignored'; end if;
+end $$;
+reset role;
 \echo v199 demo journal tests passed

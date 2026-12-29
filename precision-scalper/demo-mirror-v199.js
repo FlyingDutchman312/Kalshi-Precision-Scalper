@@ -10,7 +10,7 @@ const crypto = require('node:crypto');
 const { createStats } = require('./kalshi-ws');
 const TABLE = 'scalper_demo_orders_v199';
 const FEE = p => .07 * p * (1 - p);
-const DEFAULTS = Object.freeze({ contracts: 5, reconcileAfterMs: 3000, unknownGiveUpMs: 120000, settleAfterMs: 120000 });
+const DEFAULTS = Object.freeze({ contracts: 5, maxSendDelayMs: 1500, reconcileAfterMs: 3000, unknownGiveUpMs: 120000, settleAfterMs: 120000 });
 
 // Highest whole-cent price p with probability - p - fee(p) >= edge. Whole cents are valid on every Kalshi price grid.
 function limitPrice(probability, edgeCents) {
@@ -63,10 +63,14 @@ function createDemoMirror({ enabled = false, trader, demoFeed, rpc, db, now = Da
       if (r !== 'RESERVED') return note('RESERVE_' + (typeof r === 'string' ? r : 'INVALID'));
       st.reserved++;
       const row = { strategy: e.strategy, ticker: e.ticker };
+      // Re-check at the moment of sending: the reserve call took time, and the book may have moved or aged.
+      const d2 = demoFeed.quote(e.ticker, e.side, now());
+      const why = now() - e.observedAt > cfg.maxSendDelayMs ? 'DECISION_TOO_OLD_AT_SEND' : !d2.quote ? 'DEMO_' + d2.reason + '_AT_SEND' : d2.quote.bestAsk > limit ? 'DEMO_ASK_ABOVE_LIMIT_AT_SEND' : null;
+      if (why) { await patch(row, { status: 'REJECTED', error: 'Not sent: ' + why }); return note(why); }
       let res;
-      try { res = await trader.placeIoc({ ticker: e.ticker, side: e.side, count: cfg.contracts, limit, clientOrderId: id }); }
+      try { res = await trader.placeIoc({ ticker: e.ticker, side: e.side, count: cfg.contracts, limit, clientOrderId: id, deadline: e.observedAt + cfg.maxSendDelayMs }); }
       catch (err) {
-        if (err.definitelyRejected) { st.rejected++; await patch(row, { status: 'REJECTED', error: clip(err.message), signal_to_send_ms: err.sentAt ? err.sentAt - e.observedAt : null }); return note('ORDER_REJECTED'); }
+        if (err.definitelyRejected) { st.rejected++; await patch(row, { status: 'REJECTED', error: clip(err.message), signal_to_send_ms: err.sentAt ? err.sentAt - e.observedAt : null }); return note(err.notSent ? 'NOT_SENT_DEADLINE' : 'ORDER_REJECTED'); }
         st.unknown++; await patch(row, { status: 'UNKNOWN_RECONCILE', error: clip(err.message), signal_to_send_ms: err.sentAt ? err.sentAt - e.observedAt : null }); return note('ORDER_UNKNOWN');
       }
       st.sent++; st.requestedContracts += cfg.contracts;
@@ -83,33 +87,48 @@ function createDemoMirror({ enabled = false, trader, demoFeed, rpc, db, now = Da
   }
 
   // Confirm fills from the fills endpoint; resolve unknown outcomes by client order id. Then settle closed markets.
+  // RESERVED rows older than a few seconds are orders whose send or record step was interrupted: look them up too.
+  async function reconcileRow(row, age) {
+    if (age < cfg.reconcileAfterMs) return;
+    let o = null;
+    if (row.demo_order_id) o = await trader.order(row.demo_order_id);
+    else {
+      const m = (await trader.ordersForTicker(row.ticker)).filter(x => x.clientOrderId === row.client_order_id);
+      if (m.length > 1) { await patch(row, { error: 'Several exchange orders share this client id' }); return; }
+      o = m[0] || null;
+    }
+    if (!o) { if (age > cfg.unknownGiveUpMs) await patch(row, { status: 'REJECTED', error: 'Order not found on the demo exchange' }); return; }
+    // Prefer the fills list, but only once it accounts for at least what the order reports filled.
+    const f = await trader.fills(o.orderId);
+    let merged = o;
+    if (f && (o.filled == null || f.filled >= o.filled)) merged = { ...o, filled: f.filled, cost: f.cost, fees: f.fees };
+    else if (o.filled > 0 && age < cfg.unknownGiveUpMs) return;     // fills not listed yet: wait
+    const fin = finalFromOrder(merged, row.count_requested);
+    if (fin) { await patch(row, { demo_order_id: o.orderId, ...fillFields(merged, fin) }); if (merged.filled > 0) { st.filledOrders++; st.filledContracts += merged.filled; } }
+    else if (!row.demo_order_id) await patch(row, { status: 'SUBMITTED', demo_order_id: o.orderId, exchange_status: o.status });
+  }
+  async function settleRow(row) {
+    if (now() - Date.parse(row.close_at) < cfg.settleAfterMs) return;
+    const m = await trader.market(row.ticker);
+    const result = m?.result;
+    if (!['yes', 'no'].includes(result) || !['settled', 'finalized', 'determined'].includes(m?.status)) return;
+    const filled = Number(row.filled_count) || 0, payout = result === row.side ? filled : 0;
+    const pnl = payout - (Number(row.fill_cost_dollars) || 0) - (Number(row.fee_dollars) || 0);
+    await patch(row, { status: 'SETTLED', result, payout_dollars: round4(payout), pnl_dollars: round4(pnl), settled_at: new Date(now()).toISOString() });
+    st.settled++;
+  }
   async function refresh() {
     if (!on || busy) return; busy = true;
     try {
-      const rows = await db('?select=strategy,ticker,side,status,demo_order_id,client_order_id,count_requested,created_at,close_at,filled_count,fill_cost_dollars,fee_dollars&status=in.(SUBMITTED,UNKNOWN_RECONCILE,FILLED,PARTIAL,NO_FILL)&order=created_at.asc&limit=40', 'GET', null, TABLE);
+      const rows = await db('?select=strategy,ticker,side,status,demo_order_id,client_order_id,count_requested,created_at,close_at,filled_count,fill_cost_dollars,fee_dollars,error&status=in.(RESERVED,SUBMITTED,UNKNOWN_RECONCILE,FILLED,PARTIAL,NO_FILL)&order=created_at.asc&limit=40', 'GET', null, TABLE);
       if (!Array.isArray(rows)) throw Error('Invalid journal read');
       for (const row of rows) {
-        const age = now() - Date.parse(row.created_at);
-        if (row.status === 'UNKNOWN_RECONCILE' || row.status === 'SUBMITTED') {
-          if (age < cfg.reconcileAfterMs) continue;
-          let o = null;
-          if (row.demo_order_id) o = await trader.order(row.demo_order_id);
-          else { const list = await trader.ordersForTicker(row.ticker); const m = list.filter(x => x.clientOrderId === row.client_order_id); if (m.length === 1) o = m[0]; else if (m.length > 1) { await patch(row, { error: 'Several exchange orders share this client id' }); continue; } }
-          if (!o) { if (age > cfg.unknownGiveUpMs) await patch(row, { status: 'REJECTED', error: 'Order not found on the demo exchange' }); continue; }
-          const f = await trader.fills(o.orderId);
-          const merged = f ? { ...o, filled: f.filled, cost: f.cost, fees: f.fees } : o;
-          const fin = finalFromOrder(merged, row.count_requested);
-          if (fin) { await patch(row, { demo_order_id: o.orderId, ...fillFields(merged, fin) }); if (merged.filled > 0) { st.filledOrders++; st.filledContracts += merged.filled; } }
-          continue;
-        }
-        if (now() - Date.parse(row.close_at) < cfg.settleAfterMs) continue;
-        const m = await trader.market(row.ticker);
-        const result = m?.result;
-        if (!['yes', 'no'].includes(result) || !['settled', 'finalized', 'determined'].includes(m?.status)) continue;
-        const filled = Number(row.filled_count) || 0, payout = result === row.side ? filled : 0;
-        const pnl = payout - (Number(row.fill_cost_dollars) || 0) - (Number(row.fee_dollars) || 0);
-        await patch(row, { status: 'SETTLED', result, payout_dollars: round4(payout), pnl_dollars: round4(pnl), settled_at: new Date(now()).toISOString() });
-        st.settled++;
+        // One bad row must not block the rest.
+        try {
+          if (String(row.error || '').startsWith('Several exchange orders')) continue;   // needs a person; do not poll forever
+          if (['RESERVED', 'SUBMITTED', 'UNKNOWN_RECONCILE'].includes(row.status)) await reconcileRow(row, now() - Date.parse(row.created_at));
+          else await settleRow(row);
+        } catch (err) { st.errors++; st.lastError = clip(row.ticker + ': ' + err.message); }
       }
     } catch (err) { st.errors++; st.lastError = clip(err.message); } finally { busy = false; }
   }
