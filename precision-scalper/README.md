@@ -143,3 +143,30 @@ Optional: `SCALPER_V198_MAX_SPOT_AGE_MS` (default 3000). Check `/api/health` →
 Known limits: decisions still run from the 2 s spot poll, so reaction to spot moves can lag by up to ~2 s (this delays
 entries; it cannot make them cheaper than the book). Paper fills assume the whole visible depth is still there when the
 order would arrive; the demo-exchange path (v1.9.9) measures that.
+
+## V1.9.9 Kalshi DEMO-exchange orders (fake money)
+
+Mirrors each accepted v198 live-book paper entry onto Kalshi's demo exchange as one small immediate-or-cancel limit
+buy, so real fills can be compared with paper fills. It cannot reach production Kalshi: the trader's host is fixed to
+`https://external-api.demo.kalshi.co/trade-api/v2`, the demo WebSocket to `wss://external-api-ws.demo.kalshi.co/...`,
+it signs only with the separate `KALSHI_DEMO_*` key (the production signer has no write method), and its order path
+allow-list is one endpoint.
+
+Per order: the demo book must be confirmed within 1000 ms (same rule as production). The limit is the highest whole cent
+that still clears the strategy edge after fee, the same rule the paper ledger walks with. If the demo best ask is above
+it, nothing is sent. `scalper_demo_reserve_v199` then reserves the order under lock and refuses unless the control row
+says `stopped=false` (it starts stopped). It also enforces size (default 5 contracts, max 25), the hourly order cap
+(30), the daily loss cap ($25 including open orders at full risk), one order per strategy and market, and a decision
+under 2 s old. One POST, never retried. Timeouts become `UNKNOWN_RECONCILE` and are resolved from the demo account by
+client order id; fills are confirmed from `/portfolio/fills`, and closed markets are settled from the demo result.
+Stored per order: production and demo books at decision (best ask, age, lag, top levels), limit, fills, fees,
+signal-to-send and send-to-acknowledge times.
+
+Deploy (after v1.9.8): run `sql/v199-demo-orders.sql`. Create a demo API key at demo.kalshi.co. Set
+`KALSHI_DEMO_API_KEY_ID`, `KALSHI_DEMO_API_PRIVATE_KEY`, `SCALPER_DEMO_ORDERS=true` and optionally
+`SCALPER_DEMO_CONTRACTS` (default 5). Then switch it on in SQL with
+`update scalper_demo_control_v199 set stopped=false where id=1` (set `true` to stop; it is checked before every order).
+Watch `/api/health` → `demoOrders199` for `fillRate`, `sendToAckMs`, `demoMinusProdAskCents` and `demoBook.exchangeLagMs`.
+
+Caveat: the demo book is a separate, usually thinner market with fake liquidity. Demo fills test execution mechanics
+and latency, not production depth. Production depth is what v198 measures.
