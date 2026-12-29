@@ -144,6 +144,20 @@ Known limits: decisions still run from the 2 s spot poll, so reaction to spot mo
 entries; it cannot make them cheaper than the book). Paper fills assume the whole visible depth is still there when the
 order would arrive; the demo-exchange path (v1.9.9) measures that.
 
+## V1.9.12 one order-book subscription per connection
+
+v1.9.11's control trace showed the cause of every error 7: when the feed subscribed to a market Kalshi was already
+streaming, Kalshi answered "ok" with an existing sid and moved the market there, so the old sid vanished and every later
+command naming it (get_snapshot probes, unsubscribes) was refused. Demo books also went unrefreshed: one market's probes
+worked, which kept the v1.9.10 fallback off for the other five, whose books were over 8 minutes old in the final minutes
+(a 2:12 PM paper entry was not mirrored: `DEMO_BOOK_STALE`).
+
+Now each connection has one `orderbook_delta` subscription. Markets are added and removed with `update_subscription`
+`add_markets` / `delete_markets` on its sid, and `get_snapshot` names that sid. Its `seq` runs across all its markets, so
+a gap marks every book unsynced and re-snapshots each one (no resubscribe). Error 7 rebuilds the subscription once probes
+are known to work. Probes that have never worked are switched off after 3 refusals (no churn) and retried once a minute.
+The make-before-break refresh of v1.9.10/11 is removed. Health shows `subscription` (sid, seq, pending), `adds`, `removes`.
+
 ## V1.9.11 refresh budget and control trace
 
 v1.9.10 live: Kalshi still refused every probe (error 7), and also every unsubscribe of a swapped-out subscription, so
