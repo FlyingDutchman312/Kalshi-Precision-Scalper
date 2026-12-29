@@ -115,3 +115,31 @@ market GETs are signed and the reader runs faster: one request per 2 s (8 s at m
 
 If the key does not load, or Kalshi answers 401/403, the reader continues unsigned at the old pace and reports why in
 `kalshiReads.authError`. To switch off, remove the variables.
+
+## V1.9.8 live-book paper pricing (research only; no orders)
+
+Why: the v189 paper ledger priced entries off the REST market list. That list is polled through one shared queue
+(2-8 s per refresh) and quotes up to 12 s old were accepted. Measured on 2026-12-28: the quotes v189 acted on were
+2.0 s old at the median and 4.0 s at p99, and on trades with an order book read within 15 s the paper price was a median
+12 cents below the real ask (volatile: 17 cents). Paper P&L on those trades fell from +$362 to +$66 at the real book.
+
+What changes when both flags below are on:
+* `kalshi-ws.js` keeps every current market's order book from the authenticated WebSocket
+  (`wss://external-api-ws.kalshi.com/trade-api/ws/v2`, `orderbook_delta`), checks message sequence numbers and
+  resubscribes on any gap. It measures exchange-to-receipt lag (`ts_ms`/`sending_ts_ms`), probe round trips and book age.
+  Quiet books in the last 4 minutes are re-confirmed with `get_snapshot` probes. A quote is refused when the book is
+  unsynced, older than 1000 ms, or the feed's p90 lag over the last minute is above 1000 ms.
+* `paper-live-v198.js` runs the same regimes, strategies, thresholds and risk caps as v189, priced from that book.
+* `scalper_paper_enter_v198` walks the real ask ladder under the portfolio lock: whole contracts, only the depth that
+  exists, only levels that still clear the strategy edge after fee. The database also refuses a book older than
+  1000 ms and a decision older than 2 s. Prices and money are fixed-point dollars (these markets quote tenths of a cent).
+* v189 keeps running unchanged for comparison; its history is not carried into v198 (fresh $100 per portfolio).
+
+Deploy: run `sql/v198-live-book-paper.sql` in the Supabase SQL editor, then set `SCALPER_WS_BOOK=true` and
+`SCALPER_V198_PAPER=true` (needs the existing `KALSHI_API_KEY_ID` / `KALSHI_API_PRIVATE_KEY`; a read-only key is enough).
+Optional: `SCALPER_V198_MAX_SPOT_AGE_MS` (default 3000). Check `/api/health` → `liveBook198.exchangeLagMs`,
+`probeRttMs` and `livePaper198.reasons`. Fixture test: `sql/v198-live-book-paper-test.sql` (throwaway database only).
+
+Known limits: decisions still run from the 2 s spot poll, so reaction to spot moves can lag by up to ~2 s (this delays
+entries; it cannot make them cheaper than the book). Paper fills assume the whole visible depth is still there when the
+order would arrive; the demo-exchange path (v1.9.9) measures that.
