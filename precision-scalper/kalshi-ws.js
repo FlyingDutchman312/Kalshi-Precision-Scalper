@@ -14,6 +14,12 @@
 // (unless requireExchangeTime is false), or on a feed whose recent p90 lag is above maxLagMs. Quiet books in the
 // final minutes are re-confirmed with get_snapshot probes; a silent or never-opening socket is dropped and redialed.
 //
+// v1.9.10: a failed probe no longer tears down a book whose delta chain is intact (that churn left books unsynced for
+// seconds at a time). If probes keep failing (probeFailLimit in a row, no success), the feed switches to
+// "make-before-break" refreshes: it opens a second subscription for the market, and when that subscription's snapshot
+// arrives it becomes the book and the old subscription is cancelled. The book stays quotable throughout. One
+// get_snapshot probe is retried every probeRetryMs so the feed returns to probes if they start working.
+//
 // Book semantics (Kalshi reports bids only): buying YES lifts YES asks = 1 - NO bids, and the reverse.
 // use_yes_price:false pins the documented "no-side in no-leg pricing" format.
 
@@ -72,6 +78,7 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
   setTimer = (f, ms) => setInterval(f, ms), clearTimer = clearInterval, label = 'production',
   maxAgeMs = 1000, maxLagMs = 1000, minLagSamples = 5, keepaliveMs = 700, hotWindowS = 240, requireExchangeTime = true,
   connectTimeoutMs = 10000, idleProbeMs = 10000, deadSocketMs = 25000, unsyncedResubscribeMs = 10000,
+  probeFailLimit = 20, probeRetryMs = 60000, refreshTimeoutMs = 3000,
   maxProbesPerSecond = 5, statsWindowMs = 60000, reconnectBaseMs = 1000, reconnectMaxMs = 30000, autoStart = true } = {}) {
   if (url !== PROD_URL && url !== DEMO_URL) throw Error('Unknown Kalshi WebSocket host');
   const tracked = new Map();        // ticker -> state
@@ -80,8 +87,9 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
   const retired = new Set();        // sids we unsubscribed: their late messages are ignored, never adopted
   const lag = createStats(statsWindowMs), sendLag = createStats(statsWindowMs), rtt = createStats(statsWindowMs);
   const st = { label, url, connected: false, connects: 0, disconnects: 0, messages: 0, snapshots: 0, deltas: 0, gaps: 0,
-    probes: 0, probeErrors: 0, staleSidMessages: 0, resubscribes: 0, watchdogDrops: 0, errors: 0, lastError: null, lastFrameAt: null, authError: signer ? null : 'No Kalshi API key: WebSocket feed needs one' };
-  let ws = null, nextId = 1, timer = null, reconnectAt = 0, failures = 0, probeTimes = [], stopped = !autoStart, connectStartedAt = 0;
+    probes: 0, probeErrors: 0, probeOk: 0, probeFailStreak: 0, probeMode: 'get_snapshot', lastProbeError: null, errorsByCode: {},
+    refreshes: 0, refreshTimeouts: 0, staleSidMessages: 0, resubscribes: 0, watchdogDrops: 0, errors: 0, lastError: null, lastFrameAt: null, authError: signer ? null : 'No Kalshi API key: WebSocket feed needs one' };
+  let ws = null, nextId = 1, timer = null, reconnectAt = 0, failures = 0, probeTimes = [], stopped = !autoStart, connectStartedAt = 0, lastProbeTrialAt = 0;
 
   const state = t => tracked.get(t);
   function send(obj) { if (ws && st.connected) { try { ws.send(JSON.stringify(obj)); return true; } catch (e) { st.errors++; st.lastError = e.message; } } return false; }
@@ -89,15 +97,33 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
     const s = state(ticker); if (!s || !st.connected) return;
     const id = nextId++; pendingCmd.set(id, { ticker, kind: 'subscribe', at: now() });
     s.synced = false; s.sid = null; s.subscribing = id; s.subscribedAt = now();
-    send({ id, cmd: 'subscribe', params: { channels: ['orderbook_delta'], market_ticker: ticker, use_yes_price: false } });
+    send({ id, cmd: 'subscribe', params: { channels: ['orderbook_delta'], market_tickers: [ticker], use_yes_price: false } });
+  }
+  // Cancel a pending make-before-break refresh (and its second subscription, if Kalshi already acknowledged it).
+  function dropRefresh(s) {
+    if (s.nextSid != null) { retire(s.nextSid); send({ id: nextId++, cmd: 'unsubscribe', params: { sids: [s.nextSid] } }); }
+    s.refreshId = null; s.nextSid = null; s.refreshAt = null;
   }
   function retire(sid) { retired.add(sid); if (retired.size > 500) retired.delete(retired.values().next().value); }
-  function unsubscribe(s) { if (s.sid != null) { bySid.delete(s.sid); retire(s.sid); send({ id: nextId++, cmd: 'unsubscribe', params: { sids: [s.sid] } }); } s.sid = null; }
+  function unsubscribe(s) { dropRefresh(s); if (s.sid != null) { bySid.delete(s.sid); retire(s.sid); send({ id: nextId++, cmd: 'unsubscribe', params: { sids: [s.sid] } }); } s.sid = null; }
   function resync(ticker) { const s = state(ticker); if (!s) return; st.gaps++; unsubscribe(s); s.synced = false; subscribe(ticker); }
+  function budget(t) { probeTimes = probeTimes.filter(x => x > t - 1000); return probeTimes.length < maxProbesPerSecond; }
+  // Make-before-break: a second subscription whose first snapshot replaces the book; the old one is then cancelled.
+  function refresh(ticker, t) {
+    const s = state(ticker); if (!s || s.sid == null || s.refreshId != null || !budget(t)) return false;
+    const id = nextId++; pendingCmd.set(id, { ticker, kind: 'refresh', at: t });
+    s.refreshId = id; s.refreshAt = t; s.nextSid = null; s.lastProbeAt = t; probeTimes.push(t);
+    return send({ id, cmd: 'subscribe', params: { channels: ['orderbook_delta'], market_tickers: [ticker], use_yes_price: false } });
+  }
+  // Keep a quiet book confirmed: get_snapshot while it works, otherwise refresh (with an occasional probe trial).
+  function confirm(ticker, t) {
+    if (st.probeMode === 'get_snapshot') return probe(ticker, t);
+    if (t - lastProbeTrialAt >= probeRetryMs) { lastProbeTrialAt = t; if (probe(ticker, t)) return true; }
+    return refresh(ticker, t);
+  }
   function probe(ticker, t) {
     const s = state(ticker); if (!s || s.sid == null) return false;
-    probeTimes = probeTimes.filter(x => x > t - 1000);
-    if (probeTimes.length >= maxProbesPerSecond) return false;
+    if (!budget(t)) return false;
     const id = nextId++; pendingCmd.set(id, { ticker, kind: 'probe', at: t });
     s.lastProbeAt = t; s.probeId = id; probeTimes.push(t); st.probes++;
     return send({ id, cmd: 'update_subscription', params: { sids: [s.sid], market_tickers: [ticker], action: 'get_snapshot' } });
@@ -108,14 +134,37 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
     let m; try { m = JSON.parse(typeof raw === 'string' ? raw : String(raw)); } catch { st.errors++; return; }
     if (m.type === 'subscribed') {
       const c = pendingCmd.get(m.id); const sid = m.msg?.sid ?? m.sid;
+      if (c && c.kind === 'refresh' && Number.isFinite(Number(sid))) { pendingCmd.delete(m.id); const s = state(c.ticker); if (s && s.refreshId === m.id && s.synced) { s.nextSid = sid; } else { retire(sid); send({ id: nextId++, cmd: 'unsubscribe', params: { sids: [sid] } }); if (s && s.refreshId === m.id) { s.refreshId = null; s.refreshAt = null; } } return; }
       if (c && c.kind === 'subscribe' && Number.isFinite(Number(sid))) { pendingCmd.delete(m.id); const s = state(c.ticker); if (s && s.subscribing === m.id) { s.sid = sid; bySid.set(sid, c.ticker); } else { retire(sid); send({ id: nextId++, cmd: 'unsubscribe', params: { sids: [sid] } }); } }
       return;
     }
-    if (m.type === 'error') { st.errors++; st.lastError = 'Kalshi WS error ' + (m.msg?.code ?? '') + ' ' + (m.msg?.msg ?? ''); const c = pendingCmd.get(m.id); if (c && c.kind === 'probe') { pendingCmd.delete(m.id); st.probeErrors++; const ps = state(c.ticker); if (ps && ps.probeId === m.id) resync(c.ticker); return; } if (c) { pendingCmd.delete(m.id); if (c.kind === 'subscribe') setTimeout(() => { if (state(c.ticker) && !state(c.ticker).synced) subscribe(c.ticker); }, 2000).unref?.(); } return; }
+    if (m.type === 'error') {
+      st.errors++; const code = m.msg?.code ?? 'none'; st.errorsByCode[code] = (st.errorsByCode[code] || 0) + 1;
+      st.lastError = 'Kalshi WS error ' + (m.msg?.code ?? '') + ' ' + (m.msg?.msg ?? '');
+      const c = pendingCmd.get(m.id);
+      if (c && c.kind === 'probe') {
+        // A refused probe says nothing about the book: its delta chain is still intact, so keep it. Only its age decides.
+        pendingCmd.delete(m.id); st.probeErrors++; st.probeFailStreak++;
+        st.lastProbeError = String(JSON.stringify(m)).slice(0, 300);
+        if (st.probeMode === 'get_snapshot' && st.probeOk === 0 && st.probeFailStreak >= probeFailLimit) { st.probeMode = 'refresh'; lastProbeTrialAt = now(); }
+        return;
+      }
+      if (c && c.kind === 'refresh') { pendingCmd.delete(m.id); const s = state(c.ticker); if (s && s.refreshId === m.id) { s.refreshId = null; s.refreshAt = null; } return; }
+      if (c) { pendingCmd.delete(m.id); if (c.kind === 'subscribe') setTimeout(() => { if (state(c.ticker) && !state(c.ticker).synced) subscribe(c.ticker); }, 2000).unref?.(); }
+      return;
+    }
     if (m.type !== 'orderbook_snapshot' && m.type !== 'orderbook_delta') return;
     const msg = m.msg || {}; const ticker = msg.market_ticker; const s = state(ticker);
     if (!s) return;
     if (m.sid != null && retired.has(m.sid)) { st.staleSidMessages++; return; }   // late message from an old subscription
+    if (s.refreshId != null && m.sid != null && m.sid !== s.sid) {
+      if (s.nextSid == null && m.type === 'orderbook_snapshot') s.nextSid = m.sid;   // snapshot before its acknowledgement
+      if (m.sid !== s.nextSid) return;
+      if (m.type !== 'orderbook_snapshot') return;                               // nothing before the snapshot counts
+      // Swap: the new subscription's snapshot becomes the book; the old subscription is cancelled.
+      const old = s.sid; s.sid = m.sid; bySid.set(m.sid, ticker); if (old != null) { bySid.delete(old); retire(old); send({ id: nextId++, cmd: 'unsubscribe', params: { sids: [old] } }); }
+      rtt.add(t, t - s.refreshAt); st.refreshes++; s.refreshId = null; s.nextSid = null; s.refreshAt = null;
+    }
     if (m.type === 'orderbook_snapshot' && m.sid != null && s.sid == null && s.subscribing != null) { s.sid = m.sid; bySid.set(m.sid, ticker); }
     if (m.sid != null && s.sid != null && m.sid !== s.sid) return;   // stale subscription
     const exch = num(msg.ts_ms ?? m.sending_ts_ms), sent = num(m.sending_ts_ms);
@@ -124,7 +173,7 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
     if (m.type === 'orderbook_snapshot') {
       s.book = { yes: levelsFrom(msg, 'yes'), no: levelsFrom(msg, 'no') };
       s.synced = true; s.seq = num(m.seq); s.lastEventAt = t; s.confirmedAt = t; s.exchangeAt = Number.isFinite(exch) ? exch : null; st.snapshots++;
-      for (const [id, c] of pendingCmd) if (c.kind === 'probe' && c.ticker === ticker) { rtt.add(t, t - c.at); pendingCmd.delete(id); }
+      for (const [id, c] of pendingCmd) if (c.kind === 'probe' && c.ticker === ticker) { rtt.add(t, t - c.at); pendingCmd.delete(id); st.probeOk++; st.probeFailStreak = 0; st.probeMode = 'get_snapshot'; }
       return;
     }
     st.deltas++;
@@ -152,7 +201,7 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
   function drop(sock) {
     if (ws !== sock) return; ws = null; if (st.connected) st.disconnects++; st.connected = false;
     bySid.clear(); pendingCmd.clear();
-    for (const s of tracked.values()) { s.synced = false; s.sid = null; s.subscribing = null; }
+    for (const s of tracked.values()) { s.synced = false; s.sid = null; s.subscribing = null; s.refreshId = null; s.nextSid = null; s.refreshAt = null; }
     failures++; reconnectAt = now() + Math.min(reconnectMaxMs, reconnectBaseMs * 2 ** Math.min(failures - 1, 6));
     try { sock.onopen = sock.onmessage = sock.onclose = null; sock.close(); } catch {}
   }
@@ -164,7 +213,7 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
     if (ws && st.connected) {
       const silent = t - (st.lastFrameAt ?? connectStartedAt);
       if (silent > deadSocketMs) { st.watchdogDrops++; drop(ws); }
-      else if (silent > idleProbeMs) { const any = [...tracked].find(([, s]) => s.synced && s.sid != null && t - (s.lastProbeAt ?? 0) >= idleProbeMs); if (any) probe(any[0], t); }
+      else if (silent > idleProbeMs) { const any = [...tracked].find(([, s]) => s.synced && s.sid != null && t - (s.lastProbeAt ?? 0) >= idleProbeMs); if (any) confirm(any[0], t); }
     }
     if (!ws && t >= reconnectAt) connect();
     for (const [ticker, s] of tracked) {
@@ -173,7 +222,8 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
       // Never acknowledged, or acknowledged but no snapshot: subscribe again.
       if (!s.synced && t - (s.subscribedAt ?? t) > unsyncedResubscribeMs) { st.resubscribes++; unsubscribe(s); subscribe(ticker); }
       const hot = Number.isFinite(s.closeMs) && s.closeMs - t <= hotWindowS * 1000 && s.closeMs > t;
-      if (hot && s.synced && t - (s.confirmedAt ?? 0) >= keepaliveMs && t - (s.lastProbeAt ?? 0) >= keepaliveMs) probe(ticker, t);
+      if (s.refreshId != null && t - s.refreshAt > refreshTimeoutMs) { st.refreshTimeouts++; dropRefresh(s); }
+      if (hot && s.synced && t - (s.confirmedAt ?? 0) >= keepaliveMs && t - (s.lastProbeAt ?? 0) >= keepaliveMs) confirm(ticker, t);
     }
     for (const [id, c] of pendingCmd) if (t - c.at > 15000) pendingCmd.delete(id);
   }
@@ -212,7 +262,7 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
     return { ...st, tracked: tracked.size, synced: [...tracked.values()].filter(s => s.synced).length,
       exchangeLagMs: lag.summary(t), sendLagMs: sendLag.summary(t), probeRttMs: rtt.summary(t),
       books: Object.fromEntries([...tracked].map(([k, s]) => [k, { synced: s.synced, receiveAgeMs: s.confirmedAt == null ? null : t - s.confirmedAt, exchangeAgeMs: Number.isFinite(s.exchangeAt) ? t - s.exchangeAt : null }])),
-      limits: { maxAgeMs, maxLagMs, keepaliveMs, hotWindowS, requireExchangeTime, deadSocketMs } };
+      limits: { maxAgeMs, maxLagMs, keepaliveMs, hotWindowS, requireExchangeTime, deadSocketMs, probeFailLimit, probeRetryMs, refreshTimeoutMs } };
   }
   function start() { stopped = false; if (!timer) timer = setTimer(tick, 250); connect(); }
   function stop() { stopped = true; if (timer) clearTimer(timer); timer = null; if (ws) { const w = ws; ws = null; st.connected = false; try { w.close(); } catch {} } }
