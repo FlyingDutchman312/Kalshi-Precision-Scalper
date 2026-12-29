@@ -11,7 +11,7 @@ const {policies}=require('./paper-risk-v192');
 const {createVolatilitySampler}=require('./paper-worker-v189');
 
 const FEE=p=>.07*p*(1-p);
-const DEFAULTS=Object.freeze({maxSpotAgeMs:3000,maxLevels:20,decisionBudgetMs:1500});
+const DEFAULTS=Object.freeze({maxSpotAgeMs:3000,maxLevels:20});
 
 function createLiveWorker({enabled=false,rpc,db,durable,feed,now=Date.now,config={}}){
  const cfg={...DEFAULTS,...config};

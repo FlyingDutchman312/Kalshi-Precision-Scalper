@@ -8,9 +8,11 @@
 // Freshness, measured three ways (all exposed in status()):
 //   exchangeLagMs  = local receive time - exchange ts_ms (or sending_ts_ms). Depends on both clocks agreeing.
 //   probeRttMs     = round trip of a get_snapshot probe. Clock-independent; one-way delay is about half of it.
-//   ageMs          = now - last time this book was confirmed current (delta, snapshot or probe reply).
-// quote() refuses to price a book that is unsynced, older than maxAgeMs, or on a feed whose recent p90 lag is
-// above maxLagMs. Quiet books in the final minutes are re-confirmed with get_snapshot probes.
+//   ageMs          = how old the book's state is: the larger of (now - exchange time of the last message that confirmed
+//                    it) and (now - when that message arrived). A message that arrives late therefore counts as old.
+// quote() refuses to price a book that is unsynced, whose ageMs is above maxAgeMs, that has no exchange timestamp
+// (unless requireExchangeTime is false), or on a feed whose recent p90 lag is above maxLagMs. Quiet books in the
+// final minutes are re-confirmed with get_snapshot probes; a silent or never-opening socket is dropped and redialed.
 //
 // Book semantics (Kalshi reports bids only): buying YES lifts YES asks = 1 - NO bids, and the reverse.
 // use_yes_price:false pins the documented "no-side in no-leg pricing" format.
@@ -68,7 +70,8 @@ function bestBid(book, side) {
 
 function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalThis.WebSocket, now = Date.now,
   setTimer = (f, ms) => setInterval(f, ms), clearTimer = clearInterval, label = 'production',
-  maxAgeMs = 1000, maxLagMs = 1000, minLagSamples = 20, keepaliveMs = 700, hotWindowS = 240,
+  maxAgeMs = 1000, maxLagMs = 1000, minLagSamples = 5, keepaliveMs = 700, hotWindowS = 240, requireExchangeTime = true,
+  connectTimeoutMs = 10000, idleProbeMs = 10000, deadSocketMs = 25000, unsyncedResubscribeMs = 10000,
   maxProbesPerSecond = 5, statsWindowMs = 60000, reconnectBaseMs = 1000, reconnectMaxMs = 30000, autoStart = true } = {}) {
   if (url !== PROD_URL && url !== DEMO_URL) throw Error('Unknown Kalshi WebSocket host');
   const tracked = new Map();        // ticker -> state
@@ -76,15 +79,15 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
   const pendingCmd = new Map();     // command id -> {ticker, kind, at}
   const lag = createStats(statsWindowMs), sendLag = createStats(statsWindowMs), rtt = createStats(statsWindowMs);
   const st = { label, url, connected: false, connects: 0, disconnects: 0, messages: 0, snapshots: 0, deltas: 0, gaps: 0,
-    probes: 0, errors: 0, lastError: null, lastFrameAt: null, authError: signer ? null : 'No Kalshi API key: WebSocket feed needs one' };
-  let ws = null, nextId = 1, timer = null, reconnectAt = 0, failures = 0, probeTimes = [], stopped = !autoStart;
+    probes: 0, resubscribes: 0, watchdogDrops: 0, errors: 0, lastError: null, lastFrameAt: null, authError: signer ? null : 'No Kalshi API key: WebSocket feed needs one' };
+  let ws = null, nextId = 1, timer = null, reconnectAt = 0, failures = 0, probeTimes = [], stopped = !autoStart, connectStartedAt = 0;
 
   const state = t => tracked.get(t);
   function send(obj) { if (ws && st.connected) { try { ws.send(JSON.stringify(obj)); return true; } catch (e) { st.errors++; st.lastError = e.message; } } return false; }
   function subscribe(ticker) {
     const s = state(ticker); if (!s || !st.connected) return;
     const id = nextId++; pendingCmd.set(id, { ticker, kind: 'subscribe', at: now() });
-    s.synced = false; s.sid = null; s.subscribing = id;
+    s.synced = false; s.sid = null; s.subscribing = id; s.subscribedAt = now();
     send({ id, cmd: 'subscribe', params: { channels: ['orderbook_delta'], market_ticker: ticker, use_yes_price: false } });
   }
   function unsubscribe(s) { if (s.sid != null) { bySid.delete(s.sid); send({ id: nextId++, cmd: 'unsubscribe', params: { sids: [s.sid] } }); } s.sid = null; }
@@ -113,47 +116,59 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
     if (m.sid != null && s.sid == null && s.subscribing != null) { s.sid = m.sid; bySid.set(m.sid, ticker); }
     if (m.sid != null && s.sid != null && m.sid !== s.sid) return;   // stale subscription
     const exch = num(msg.ts_ms ?? m.sending_ts_ms), sent = num(m.sending_ts_ms);
-    if (Number.isFinite(exch)) { lag.add(t, t - exch); s.lastExchangeMs = exch; }
+    if (Number.isFinite(exch)) lag.add(t, t - exch);
     if (Number.isFinite(sent)) sendLag.add(t, t - sent);
     if (m.type === 'orderbook_snapshot') {
       s.book = { yes: levelsFrom(msg, 'yes'), no: levelsFrom(msg, 'no') };
-      s.synced = true; s.seq = num(m.seq); s.lastEventAt = t; s.confirmedAt = t; st.snapshots++;
+      s.synced = true; s.seq = num(m.seq); s.lastEventAt = t; s.confirmedAt = t; s.exchangeAt = Number.isFinite(exch) ? exch : null; st.snapshots++;
       for (const [id, c] of pendingCmd) if (c.kind === 'probe' && c.ticker === ticker) { rtt.add(t, t - c.at); pendingCmd.delete(id); }
       return;
     }
     st.deltas++;
     if (!s.synced) return;
     const seq = num(m.seq);
-    if (Number.isFinite(seq) && Number.isFinite(s.seq) && seq !== s.seq + 1) { resync(ticker); return; }
+    // A delta without a usable sequence number cannot be proven gap-free: resync.
+    if (!Number.isFinite(seq) || !Number.isFinite(s.seq) || seq !== s.seq + 1) { resync(ticker); return; }
     s.seq = seq;
     const d = deltaFrom(msg); if (!d) { resync(ticker); return; }
     const side = s.book[d.side]; const v = (side.get(d.p) || 0) + d.d;
     if (v > 1e-9) side.set(d.p, r4(v)); else side.delete(d.p);
-    s.lastEventAt = t; s.confirmedAt = t;
+    s.lastEventAt = t; s.confirmedAt = t; s.exchangeAt = Number.isFinite(exch) ? exch : null;
   }
 
   function connect() {
     if (stopped || ws || !signer || typeof WebSocketImpl !== 'function') return;
     let headers; try { headers = signer.websocket(); } catch { st.authError = 'Kalshi WebSocket signing failed'; return; }
-    const sock = new WebSocketImpl(url, { headers }); ws = sock;
+    const sock = new WebSocketImpl(url, { headers }); ws = sock; connectStartedAt = now();
     sock.onopen = () => { if (ws !== sock) return; st.connected = true; st.connects++; failures = 0; for (const tk of tracked.keys()) subscribe(tk); };
     sock.onmessage = e => { if (ws === sock) onMessage(e.data); };
     sock.onerror = e => { st.errors++; st.lastError = (e && e.message) || 'WebSocket error'; };
-    sock.onclose = () => {
-      if (ws !== sock) return; ws = null; if (st.connected) st.disconnects++; st.connected = false;
-      bySid.clear(); pendingCmd.clear();
-      for (const s of tracked.values()) { s.synced = false; s.sid = null; s.subscribing = null; }
-      failures++; reconnectAt = now() + Math.min(reconnectMaxMs, reconnectBaseMs * 2 ** Math.min(failures - 1, 6));
-    };
+    sock.onclose = () => drop(sock);
+  }
+  // Forget the socket and every book on it, then schedule a redial with backoff.
+  function drop(sock) {
+    if (ws !== sock) return; ws = null; if (st.connected) st.disconnects++; st.connected = false;
+    bySid.clear(); pendingCmd.clear();
+    for (const s of tracked.values()) { s.synced = false; s.sid = null; s.subscribing = null; }
+    failures++; reconnectAt = now() + Math.min(reconnectMaxMs, reconnectBaseMs * 2 ** Math.min(failures - 1, 6));
+    try { sock.onopen = sock.onmessage = sock.onclose = null; sock.close(); } catch {}
   }
 
   function tick() {
     const t = now();
+    // Watchdog: a socket that never opens, or goes silent, is dropped so it can redial.
+    if (ws && !st.connected && t - connectStartedAt > connectTimeoutMs) { st.watchdogDrops++; drop(ws); }
+    if (ws && st.connected) {
+      const silent = t - (st.lastFrameAt ?? connectStartedAt);
+      if (silent > deadSocketMs) { st.watchdogDrops++; drop(ws); }
+      else if (silent > idleProbeMs) { const any = [...tracked].find(([, s]) => s.synced && s.sid != null && t - (s.lastProbeAt ?? 0) >= idleProbeMs); if (any) probe(any[0], t); }
+    }
     if (!ws && t >= reconnectAt) connect();
     for (const [ticker, s] of tracked) {
       if (Number.isFinite(s.closeMs) && s.closeMs < t - 5000) { untrack(ticker); continue; }
       if (!st.connected) continue;
-      if (s.sid == null && s.subscribing != null && t - (pendingCmd.get(s.subscribing)?.at ?? t) > 10000) subscribe(ticker);
+      // Never acknowledged, or acknowledged but no snapshot: subscribe again.
+      if (!s.synced && t - (s.subscribedAt ?? t) > unsyncedResubscribeMs) { st.resubscribes++; unsubscribe(s); subscribe(ticker); }
       const hot = Number.isFinite(s.closeMs) && s.closeMs - t <= hotWindowS * 1000 && s.closeMs > t;
       if (hot && s.synced && t - (s.confirmedAt ?? 0) >= keepaliveMs && t - (s.lastProbeAt ?? 0) >= keepaliveMs) probe(ticker, t);
     }
@@ -176,22 +191,25 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
     if (!s) return { reason: 'BOOK_NOT_TRACKED' };
     if (!st.connected) return { reason: 'BOOK_FEED_DISCONNECTED' };
     if (!s.synced) return { reason: 'BOOK_NOT_SYNCED' };
-    const ageMs = t - (s.confirmedAt ?? -Infinity);
-    if (!(ageMs <= maxAgeMs)) return { reason: 'BOOK_STALE', ageMs };
+    const receiveAge = t - (s.confirmedAt ?? -Infinity);
+    const exchangeAge = Number.isFinite(s.exchangeAt) ? Math.max(0, t - s.exchangeAt) : null;
+    if (exchangeAge == null && requireExchangeTime) return { reason: 'BOOK_NO_EXCHANGE_TIME' };
+    const ageMs = Math.max(receiveAge, exchangeAge ?? -Infinity);
+    if (!(ageMs <= maxAgeMs)) return { reason: 'BOOK_STALE', ageMs, exchangeAgeMs: exchangeAge };
     const l = lag.summary(t);
     if (l.n >= minLagSamples && l.p90 > maxLagMs) return { reason: 'BOOK_FEED_LAGGING', lagP90Ms: l.p90 };
     const asks = asksFrom(s.book, side);
     if (!asks.length) return { reason: 'BOOK_NO_ASKS' };
     return { quote: { ticker, side, asks, bestAsk: asks[0][0], bestBid: bestBid(s.book, side), ageMs, lagP90Ms: l.p90,
-      lastExchangeLagMs: Number.isFinite(s.lastExchangeMs) ? s.confirmedAt - s.lastExchangeMs : null, source: label } };
+      exchangeAgeMs: exchangeAge, receiveAgeMs: receiveAge, source: label } };
   }
 
   function status() {
     const t = now();
     return { ...st, tracked: tracked.size, synced: [...tracked.values()].filter(s => s.synced).length,
       exchangeLagMs: lag.summary(t), sendLagMs: sendLag.summary(t), probeRttMs: rtt.summary(t),
-      books: Object.fromEntries([...tracked].map(([k, s]) => [k, { synced: s.synced, ageMs: s.confirmedAt == null ? null : t - s.confirmedAt }])),
-      limits: { maxAgeMs, maxLagMs, keepaliveMs, hotWindowS } };
+      books: Object.fromEntries([...tracked].map(([k, s]) => [k, { synced: s.synced, receiveAgeMs: s.confirmedAt == null ? null : t - s.confirmedAt, exchangeAgeMs: Number.isFinite(s.exchangeAt) ? t - s.exchangeAt : null }])),
+      limits: { maxAgeMs, maxLagMs, keepaliveMs, hotWindowS, requireExchangeTime, deadSocketMs } };
   }
   function start() { stopped = false; if (!timer) timer = setTimer(tick, 250); connect(); }
   function stop() { stopped = true; if (timer) clearTimer(timer); timer = null; if (ws) { const w = ws; ws = null; st.connected = false; try { w.close(); } catch {} } }

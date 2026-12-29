@@ -13,7 +13,7 @@ function harness(opts = {}) {
   const recv = m => sock().onmessage({ data: JSON.stringify(m) });
   return { feed, socks, sock, open, recv, at: () => clock, set: v => { clock = v; }, adv: ms => { clock += ms; } };
 }
-const snapshot = (h, seq = 1, sid = 7, extra = {}) => h.recv({ type: 'orderbook_snapshot', sid, seq, sending_ts_ms: h.at() - 40,
+const snapshot = (h, seq = 1, sid = 7, extra = {}) => h.recv({ type: 'orderbook_snapshot', sid, seq, sending_ts_ms: h.at(),
   msg: { market_ticker: T, yes_dollars_fp: [['0.0800', '300.00'], ['0.1000', '50.00']], no_dollars_fp: [['0.8600', '20.00'], ['0.8800', '146.00']], ...extra } });
 function ready(opts) {
   const h = harness(opts); h.feed.track(T, new Date(h.at() + 120000).toISOString()); h.open();
@@ -56,8 +56,8 @@ test('deltas update levels in sequence; a sequence gap unsubscribes, resubscribe
 });
 test('older cent-format books parse too', () => {
   const h = harness(); h.feed.track(T, new Date(h.at() + 120000).toISOString()); h.open();
-  h.recv({ type: 'orderbook_snapshot', sid: 3, seq: 1, msg: { market_ticker: T, yes: [[8, 300]], no: [[86, 20]] } });
-  h.recv({ type: 'orderbook_delta', sid: 3, seq: 2, msg: { market_ticker: T, price: 86, delta: -20, side: 'no' } });
+  h.recv({ type: 'orderbook_snapshot', sid: 3, seq: 1, sending_ts_ms: h.at(), msg: { market_ticker: T, yes: [[8, 300]], no: [[86, 20]] } });
+  h.recv({ type: 'orderbook_delta', sid: 3, seq: 2, msg: { market_ticker: T, price: 86, delta: -20, side: 'no', ts_ms: h.at() } });
   assert.equal(h.feed.quote(T, 'yes').reason, 'BOOK_NO_ASKS');
   assert.deepEqual(h.feed.quote(T, 'no').quote.asks, [[0.92, 300]]);
 });
@@ -75,7 +75,7 @@ test('probes run only for markets in the final window and are rate limited', () 
   const h = harness({ maxProbesPerSecond: 1 });
   const far = 'KXETH15M-26DEC281600-00';
   h.feed.track(T, new Date(h.at() + 120000).toISOString()); h.feed.track(far, new Date(h.at() + 800000).toISOString()); h.open();
-  for (const [sid, tk] of [[1, T], [2, far]]) h.recv({ type: 'orderbook_snapshot', sid, seq: 1, msg: { market_ticker: tk, no_dollars_fp: [['0.5', '1']] } });
+  for (const [sid, tk] of [[1, T], [2, far]]) h.recv({ type: 'orderbook_snapshot', sid, seq: 1, sending_ts_ms: h.at(), msg: { market_ticker: tk, no_dollars_fp: [['0.5', '1']] } });
   h.adv(5000); h.feed.tick(); h.feed.tick();
   assert.equal(h.sock().sent.filter(x => x.cmd === 'update_subscription').length, 1);
   assert.equal(h.sock().sent.find(x => x.cmd === 'update_subscription').params.market_tickers[0], T);
@@ -83,6 +83,7 @@ test('probes run only for markets in the final window and are rate limited', () 
 test('a feed whose p90 exchange lag exceeds 1 second refuses quotes', () => {
   const h = ready({ minLagSamples: 3 });
   for (let i = 2; i <= 5; i++) h.recv({ type: 'orderbook_delta', sid: 7, seq: i, msg: { market_ticker: T, price_dollars: '0.5000', delta_fp: '1.00', side: 'yes', ts_ms: h.at() - 1500 } });
+  snapshot(h, 6);                     // a fresh snapshot does not clear a lagging feed
   const r = h.feed.quote(T, 'yes'); assert.equal(r.reason, 'BOOK_FEED_LAGGING'); assert.equal(h.feed.status().exchangeLagMs.p90, 1500);
 });
 test('disconnect clears every book; reconnect resubscribes after backoff', () => {
@@ -95,8 +96,44 @@ test('disconnect clears every book; reconnect resubscribes after backoff', () =>
 });
 test('closed markets are dropped and messages for other subscriptions are ignored', () => {
   const h = ready();
-  h.recv({ type: 'orderbook_snapshot', sid: 99, seq: 1, msg: { market_ticker: T, no_dollars_fp: [['0.01', '1']] } });
+  h.recv({ type: 'orderbook_snapshot', sid: 99, seq: 1, sending_ts_ms: h.at(), msg: { market_ticker: T, no_dollars_fp: [['0.01', '1']] } });
   assert.equal(h.feed.quote(T, 'yes').quote.bestAsk, 0.12);
-  h.adv(130000); h.feed.tick(); assert.equal(h.feed.status().tracked, 0);
+  // Keep the socket talking (probe replies) while time passes, so only the market close matters here.
+  for (let i = 0; i < 26; i++) { h.adv(5000); snapshot(h, 2 + i); }
+  h.feed.tick(); assert.equal(h.feed.status().tracked, 0);
   assert.equal(h.sock().sent.at(-1).cmd, 'unsubscribe');
+});
+
+test('a book whose exchange time is old is stale even if it just arrived (review finding 1)', () => {
+  const h = harness(); h.feed.track(T, new Date(h.at() + 120000).toISOString()); h.open();
+  h.recv({ type: 'orderbook_snapshot', sid: 7, seq: 1, sending_ts_ms: h.at() - 5000, msg: { market_ticker: T, no_dollars_fp: [['0.86', '20']] } });
+  const r = h.feed.quote(T, 'yes'); assert.equal(r.reason, 'BOOK_STALE'); assert.equal(r.exchangeAgeMs, 5000);
+  const g = ready();
+  for (let i = 2; i <= 31; i++) g.recv({ type: 'orderbook_delta', sid: 7, seq: i, msg: { market_ticker: T, price_dollars: '0.5000', delta_fp: '1.00', side: 'yes', ts_ms: g.at() - 10 } });
+  assert.ok(g.feed.quote(T, 'yes').quote);
+  g.recv({ type: 'orderbook_delta', sid: 7, seq: 32, msg: { market_ticker: T, price_dollars: '0.5000', delta_fp: '1.00', side: 'yes', ts_ms: g.at() - 4000 } });
+  assert.equal(g.feed.quote(T, 'yes').reason, 'BOOK_STALE');
+});
+test('books without any exchange timestamp are refused unless explicitly allowed', () => {
+  for (const [opts, ok] of [[{}, false], [{ requireExchangeTime: false }, true]]) {
+    const h = harness(opts); h.feed.track(T, new Date(h.at() + 120000).toISOString()); h.open();
+    h.recv({ type: 'orderbook_snapshot', sid: 7, seq: 1, msg: { market_ticker: T, no_dollars_fp: [['0.86', '20']] } });
+    const r = h.feed.quote(T, 'yes'); assert.equal(!!r.quote, ok); if (!ok) assert.equal(r.reason, 'BOOK_NO_EXCHANGE_TIME');
+  }
+});
+test('a delta without a sequence number forces a resync', () => {
+  const h = ready();
+  h.recv({ type: 'orderbook_delta', sid: 7, msg: { market_ticker: T, price_dollars: '0.5000', delta_fp: '1.00', side: 'yes', ts_ms: h.at() } });
+  assert.equal(h.feed.quote(T, 'yes').reason, 'BOOK_NOT_SYNCED'); assert.equal(h.feed.status().gaps, 1);
+});
+test('watchdog: a never-opening or silent socket is dropped and redialed; an acked book with no snapshot resubscribes', () => {
+  const h = harness(); h.feed.track(T, new Date(h.at() + 600000).toISOString());
+  h.adv(10001); h.feed.tick(); assert.equal(h.feed.status().watchdogDrops, 1);
+  h.adv(1000); h.feed.tick(); assert.equal(h.socks.length, 2);
+  h.open(); h.recv({ type: 'subscribed', id: h.sock().sent[0].id, msg: { sid: 4 } });
+  h.adv(10001); h.feed.tick(); assert.equal(h.feed.status().resubscribes, 1); assert.equal(h.sock().sent.at(-1).cmd, 'subscribe');
+  h.recv({ type: 'orderbook_snapshot', sid: 5, seq: 1, sending_ts_ms: h.at(), msg: { market_ticker: T, no_dollars_fp: [['0.5', '1']] } });
+  h.adv(10001); h.feed.tick();
+  assert.equal(h.sock().sent.at(-1).cmd, 'update_subscription');      // idle probe first
+  h.adv(15000); h.feed.tick(); assert.equal(h.feed.status().watchdogDrops, 2); assert.equal(h.feed.quote(T, 'yes').reason, 'BOOK_FEED_DISCONNECTED');
 });

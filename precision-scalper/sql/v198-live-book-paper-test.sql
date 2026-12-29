@@ -37,7 +37,7 @@ begin
  -- 5 @ 0.80 (+0.06 fee) + 1 @ 0.85 (+0.01 fee) = $4.92; 0.93 would be too thin for a 3 cent edge after fee anyway.
  if not public.scalper_paper_enter_v198('BTC','conservative','KXBTC15M-W1','m','s','low','yes',.95,t,c,lv,120,80,500) then raise exception 'walk entry rejected'; end if;
  select * into r from public.scalper_paper_trades_v198 where ticker='KXBTC15M-W1';
- if r.contracts<>6 or r.cost_dollars<>4.85 or r.fee_dollars<>.07 or r.best_ask<>.80 or r.avg_price<>.808333 or r.levels_used<>'[[0.80,5],[0.85,1]]'::jsonb or r.book_age_ms<>120 then
+ if r.contracts<>6 or r.cost_dollars<>4.85 or r.fee_dollars<>.07 or r.best_ask<>.80 or r.avg_price<>.808333 or r.levels_used<>'[[0.80,5],[0.85,1]]'::jsonb or r.book_age_ms not between 120 and 400 then
   raise exception 'walk result % % % % %',r.contracts,r.cost_dollars,r.fee_dollars,r.avg_price,r.levels_used; end if;
  if public.scalper_paper_enter_v198('BTC','conservative','KXBTC15M-W1','m','s','low','yes',.95,t,c,lv,120,80,500) then raise exception 'duplicate accepted'; end if;
  if public.scalper_paper_enter_v198('ETH','conservative','KXETH15M-STALEBOOK','m','s','low','yes',.95,t,c,lv,1001,80,500) then raise exception 'stale book accepted'; end if;
@@ -49,6 +49,12 @@ begin
  if not public.scalper_paper_enter_v198('SOL','volatile','KXSOL15M-THINTOP','m','s','high','no',.95,t,c,'[[0.60,2]]',10,null,500) then raise exception 'thin top rejected'; end if;
  if (select contracts from public.scalper_paper_trades_v198 where ticker='KXSOL15M-THINTOP')<>2 then raise exception 'depth not respected'; end if;
  if public.scalper_paper_settle_v198('BTC','conservative','KXBTC15M-W1') then raise exception 'settled without evidence'; end if;
+ -- Review finding 7: a level whose edge only holds before fee rounding is left out, and does not sink the entry.
+ if not public.scalper_paper_enter_v198('XRP','volatile','KXXRP15M-ROUND1','m','s','high','yes',.90,t,c,'[[0.80,10],[0.8405,1]]',10,null,500) then raise exception 'round1 rejected'; end if;
+ if (select levels_used from public.scalper_paper_trades_v198 where ticker='KXXRP15M-ROUND1')<>'[[0.80,10]]'::jsonb then raise exception 'thin rounded level included'; end if;
+ if not public.scalper_paper_enter_v198('DOGE','volatile','KXDOGE15M-ROUND2','m','s','high','yes',.8625,t,c,'[[0.80,10],[0.801,1]]',10,null,500) then raise exception 'small trailing level sank entry'; end if;
+ -- Review finding 8: book age is counted up to the write, not just to the decision.
+ if public.scalper_paper_enter_v198('BNB','volatile','KXBNB15M-AGED','m','s','high','yes',.95,t-interval '600 milliseconds',c,lv,500,null,500) then raise exception 'book aged past 1 s accepted'; end if;
  begin
   perform public.scalper_paper_enter_v198('XRP','conservative','KXXRP15M-BADREGIME','m','s','extreme','yes',.95,t,c,lv,100,80,500);
   raise exception 'invalid regime accepted';

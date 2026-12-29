@@ -5,7 +5,8 @@
 --  * The caller sends the ask ladder it saw on the WebSocket book (price, contracts), cheapest first. The database
 --    walks it under the portfolio lock: whole contracts, each level only while the per-contract edge after fee holds,
 --    within the same budget, daily-loss and drawdown caps as v189. No synthetic +1 cent; real depth instead.
---  * Freshness is enforced here too: the book must be at most 1000 ms old and the decision at most 2 s before entry.
+--  * Freshness is enforced here too: the book's age when it was read plus the time since then must be at most
+--    1000 ms when the row is written (so a slow call cannot age a fresh book past 1 s), and the decision at most 2 s.
 --  * Prices are fixed-point dollars (Kalshi quotes tenths of a cent on these markets), so money is numeric dollars.
 --  * Fee per level: ceil to the cent of 0.07 * contracts * price * (1 - price) (Kalshi taker formula, rounded per fill).
 begin;
@@ -73,14 +74,15 @@ create function public.scalper_paper_enter_v198(p_symbol text,p_strategy text,p_
 returns boolean language plpgsql security definer set search_path='' as $$
 declare equity numeric; peak numeric; exposure numeric; loss numeric; day_equity numeric; budget numeric; edge numeric;
  now_at timestamptz; day_start timestamptz; lvl jsonb; price numeric; size numeric; prev numeric:=0; take integer; n integer:=0;
- spent numeric:=0; fee numeric:=0; lvl_fee numeric; used jsonb:='[]'::jsonb; best numeric; i integer:=0;
+ spent numeric:=0; fee numeric:=0; lvl_fee numeric; used jsonb:='[]'::jsonb; best numeric; i integer:=0; age_ms integer;
 begin
  perform 1 from public.scalper_paper_portfolios_v198 where symbol=p_symbol and strategy=p_strategy for update;
  if not found then return false; end if;
  now_at:=clock_timestamp();
  day_start:=date_trunc('day',now_at at time zone 'America/New_York') at time zone 'America/New_York';
  if p_observed_at is null or p_close_at is null or p_observed_at>now_at or p_observed_at<now_at-interval '2 seconds' or p_close_at<=now_at then return false; end if;
- if p_book_age_ms is null or p_book_age_ms not between 0 and 1000 or p_spot_age_ms is null or p_spot_age_ms<0 then return false; end if;
+ age_ms:=p_book_age_ms+ceil(extract(epoch from now_at-p_observed_at)*1000)::integer;
+ if p_book_age_ms is null or p_book_age_ms<0 or age_ms>1000 or p_spot_age_ms is null or p_spot_age_ms<0 then return false; end if;
  if p_probability is null or p_side not in ('yes','no') then return false; end if;
  if jsonb_typeof(p_levels)<>'array' or jsonb_array_length(p_levels) not between 1 and 50 then return false; end if;
  if exists(select 1 from public.scalper_paper_trades_v198 where symbol=p_symbol and strategy=p_strategy and ticker=p_ticker)
@@ -119,6 +121,8 @@ begin
    take:=take-1;
   end loop;
   exit when take<=0;
+  -- Edge must hold for this level with its rounded fee; otherwise stop before it (earlier levels stand).
+  exit when p_probability*take-take*price-lvl_fee<edge*take;
   spent:=spent+take*price; fee:=fee+lvl_fee; n:=n+take;
   used:=used||jsonb_build_array(jsonb_build_array(price,take));
  end loop;
@@ -127,7 +131,7 @@ begin
  insert into public.scalper_paper_trades_v198(symbol,strategy,ticker,model,source,regime,side,probability,observed_at,close_at,entered_at,
   best_ask,avg_price,contracts,cost_dollars,fee_dollars,levels_used,book_age_ms,lag_p90_ms,spot_age_ms)
  values(p_symbol,p_strategy,p_ticker,p_model,p_source,p_regime,p_side,p_probability,p_observed_at,p_close_at,now_at,
-  best,round(spent/n,6),n,spent,fee,used,p_book_age_ms,p_lag_p90_ms,p_spot_age_ms);
+  best,round(spent/n,6),n,spent,fee,used,age_ms,p_lag_p90_ms,p_spot_age_ms);
  return true;
 end $$;
 
