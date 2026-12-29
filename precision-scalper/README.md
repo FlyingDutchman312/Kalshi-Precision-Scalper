@@ -144,6 +144,15 @@ Known limits: decisions still run from the 2 s spot poll, so reaction to spot mo
 entries; it cannot make them cheaper than the book). Paper fills assume the whole visible depth is still there when the
 order would arrive; the demo-exchange path (v1.9.9) measures that.
 
+## V1.9.11 refresh budget and control trace
+
+v1.9.10 live: Kalshi still refused every probe (error 7), and also every unsubscribe of a swapped-out subscription, so
+the feed ran in refresh mode (production refresh round trip p50 13 ms, demo 64 ms). Paper skips for `BOOK_NOT_SYNCED`
+went to zero, but books in the final minutes were still often over 1 s old: 6 hot markets at one refresh per 700 ms need
+about 9 commands a second, and the budget was 5; a refresh with no answer also blocked that market for 3 s (about half
+of demo refreshes). The budget is now 15 a second and the refresh timeout 1.2 s. `/api/health` shows the last 40
+control commands and replies (`trace`) for each feed, to pin down what Kalshi rejects.
+
 ## V1.9.10 order-book freshness checks that don't tear books down
 
 Live status after v1.9.9 showed Kalshi refusing nearly every `get_snapshot` freshness probe ("error 7 Unknown
