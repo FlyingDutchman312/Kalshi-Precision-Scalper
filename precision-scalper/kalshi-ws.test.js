@@ -66,7 +66,7 @@ test('a book not confirmed within 1 second is refused as stale; probes re-confir
   h.adv(999); assert.ok(h.feed.quote(T, 'yes').quote);
   h.adv(2); assert.equal(h.feed.quote(T, 'yes').reason, 'BOOK_STALE');
   h.feed.tick();
-  const p = h.sock().sent.at(-1); assert.equal(p.cmd, 'update_subscription'); assert.deepEqual(p.params, { sid: 7, market_tickers: [T], action: 'get_snapshot' });
+  const p = h.sock().sent.at(-1); assert.equal(p.cmd, 'update_subscription'); assert.deepEqual(p.params, { sids: [7], market_tickers: [T], action: 'get_snapshot' });
   h.adv(80); snapshot(h, 2);
   assert.ok(h.feed.quote(T, 'yes').quote);
   assert.equal(h.feed.status().probeRttMs.p50, 80);
@@ -136,4 +136,23 @@ test('watchdog: a never-opening or silent socket is dropped and redialed; an ack
   h.adv(10001); h.feed.tick();
   assert.equal(h.sock().sent.at(-1).cmd, 'update_subscription');      // idle probe first
   h.adv(15000); h.feed.tick(); assert.equal(h.feed.status().watchdogDrops, 2); assert.equal(h.feed.quote(T, 'yes').reason, 'BOOK_FEED_DISCONNECTED');
+});
+
+test('after a resync, late messages from the old subscription are ignored, never adopted; the new snapshot syncs', () => {
+  const h = ready();                                     // synced on sid 7
+  h.recv({ type: 'orderbook_delta', sid: 7, seq: 9, msg: { market_ticker: T, price_dollars: '0.5000', delta_fp: '1.00', side: 'yes', ts_ms: h.at() } });
+  assert.equal(h.feed.status().gaps, 1);                 // gap -> unsubscribe 7, subscribe again
+  h.recv({ type: 'orderbook_delta', sid: 7, seq: 10, msg: { market_ticker: T, price_dollars: '0.5000', delta_fp: '1.00', side: 'yes', ts_ms: h.at() } });
+  assert.equal(h.feed.status().staleSidMessages, 1);
+  h.recv({ type: 'orderbook_snapshot', sid: 8, seq: 1, sending_ts_ms: h.at(), msg: { market_ticker: T, no_dollars_fp: [['0.86', '20']] } });
+  const q = h.feed.quote(T, 'yes'); assert.ok(q.quote, q.reason); assert.equal(q.quote.bestAsk, 0.14);
+  h.adv(800); h.feed.tick();
+  const p = h.sock().sent.at(-1); assert.equal(p.cmd, 'update_subscription'); assert.deepEqual(p.params.sids, [8]);
+});
+test('a probe answered with an error resyncs that book instead of failing silently', () => {
+  const h = ready(); h.adv(800); h.feed.tick();
+  const p = h.sock().sent.at(-1); assert.equal(p.cmd, 'update_subscription'); assert.deepEqual(p.params, { sids: [7], market_tickers: [T], action: 'get_snapshot' });
+  h.recv({ type: 'error', id: p.id, msg: { code: 7, msg: 'Unknown subscription ID' } });
+  assert.equal(h.feed.status().probeErrors, 1); assert.equal(h.feed.quote(T, 'yes').reason, 'BOOK_NOT_SYNCED');
+  assert.deepEqual(h.sock().sent.slice(-2).map(x => x.cmd), ['unsubscribe', 'subscribe']);
 });
