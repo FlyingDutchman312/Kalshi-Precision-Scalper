@@ -45,3 +45,19 @@ test('database rejection is not an entry; settlement uses only stored evidence',
  const s=make({db:async()=>[{symbol:'BTC',strategy:'conservative',ticker:'KXBTC15M-OLD',close_at:iso(t-200000)}],durable:{lookup:async()=>{lookups++;return {};}},rpc:async(n,a)=>{calls.push(n);return true;}});
  await s.w.refresh();assert.equal(lookups,1);assert.deepEqual(calls,['scalper_paper_settle_v198']);assert.equal(s.w.status().settled,1);
 });
+
+test('a closed market with no stored result is fetched once per pass after 5 minutes, then settled', async () => {
+  const rows = [{ symbol: 'BNB', strategy: 'moderate', ticker: 'KXBNB15M-STUCK', close_at: iso(t - 360000) }, { symbol: 'BNB', strategy: 'conservative', ticker: 'KXBNB15M-STUCK2', close_at: iso(t - 360000) },
+    { symbol: 'ETH', strategy: 'moderate', ticker: 'KXETH15M-FRESH', close_at: iso(t - 200000) }];
+  const verified = [], calls = [];
+  const s = make({ db: async () => rows, durable: { lookup: async () => null, verify: async (k, c) => { verified.push([k, c]); return { result: 'no' }; } }, rpc: async (n, a) => { calls.push(a.p_ticker); return true; } });
+  await s.w.refresh();
+  assert.deepEqual(verified, [['KXBNB15M-STUCK', t - 360000]]);          // one fetch per pass; the 3-minute-old market waits
+  assert.deepEqual(calls, ['KXBNB15M-STUCK']); assert.equal(s.w.status().resultsFetched, 1);
+});
+test('a database refusal is logged with the book it saw', async () => {
+  const lines = []; const r = make({ rpc: async () => false, log: l => lines.push(l) }); r.feed('BTC', 1);
+  assert.equal(await r.w.sample('BTC', market(), model()), false);
+  assert.match(lines[0], /^PAPER198_REJECTED /); const j = JSON.parse(lines[0].slice(18));
+  assert.equal(j.bookAgeMs, 120); assert.equal(j.bestAsk, 0.86); assert.equal(j.strategy, 'conservative');
+});

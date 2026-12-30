@@ -13,7 +13,7 @@ const {createVolatilitySampler}=require('./paper-worker-v189');
 const FEE=p=>.07*p*(1-p);
 const DEFAULTS=Object.freeze({maxSpotAgeMs:3000,maxLevels:20});
 
-function createLiveWorker({enabled=false,rpc,db,durable,feed,now=Date.now,config={}}){
+function createLiveWorker({enabled=false,rpc,db,durable,feed,now=Date.now,config={},log=console.log}){
  const cfg={...DEFAULTS,...config};
  const sampler=createVolatilitySampler(),pending=new Set(),seen=new Map(),attempt=new Map();
  const stats={enabled:!!(enabled&&feed),researchOnly:true,ordersEnabled:false,accepted:0,rejected:0,settled:0,errors:0,reasons:{},lastEntry:null};
@@ -60,7 +60,10 @@ function createLiveWorker({enabled=false,rpc,db,durable,feed,now=Date.now,config
     return true;
    }
    if(ok!==false)throw Error('Invalid entry receipt');
-   stats.rejected++;return note('PAPER_RPC_REJECTED');
+   stats.rejected++;
+   // One line per database refusal, so the cause can be read from the service logs after restarts.
+   try{log('PAPER198_REJECTED '+JSON.stringify({ticker:m.ticker,strategy,side,probability:Math.round(probability*1e4)/1e4,bestAsk:best,bookAgeMs:args.p_book_age_ms,spotAgeMs:args.p_spot_age_ms,levels:q.asks.slice(0,3),rpcMs:now()-t}));}catch{}
+   return note('PAPER_RPC_REJECTED');
   }catch{stats.errors++;return note('PAPER_RPC_ERROR');}finally{pending.delete(k);}
  }
  async function refresh(){
@@ -69,10 +72,18 @@ function createLiveWorker({enabled=false,rpc,db,durable,feed,now=Date.now,config
    const cutoff=new Date(now()-120000).toISOString();
    const rows=await db('?select=symbol,strategy,ticker,close_at,scalper_paper_settlements_v198!left(ticker)&scalper_paper_settlements_v198=is.null&close_at=lt.'+encodeURIComponent(cutoff)+'&order=close_at.asc,ticker.asc,strategy.asc&limit=24','GET',null,'scalper_paper_trades_v198');
    if(!Array.isArray(rows)||rows.length>24)throw Error('Invalid pending scope');
-   const evidence=new Map();
+   const evidence=new Map();let fetched=0;
    for(const r of rows){
     if(!assets.includes(r.symbol)||!Object.hasOwn(policies,r.strategy)||!new RegExp('^KX'+r.symbol+'15M-[A-Z0-9-]+$').test(r.ticker))throw Error('Invalid pending identity');
-    if(!evidence.has(r.ticker))evidence.set(r.ticker,await durable.lookup(r.ticker));
+    if(!evidence.has(r.ticker)){
+     let ev=await durable.lookup(r.ticker);
+     // No stored official result 5 min after close: fetch it (one market per pass, shared rate-limited reader).
+     // Without this, a market no research collector settles would hold its portfolio's budget forever.
+     if(!ev&&fetched<1&&typeof durable.verify==='function'&&now()-Date.parse(r.close_at)>=300000){
+      fetched++;try{ev=await durable.verify(r.ticker,Date.parse(r.close_at));if(ev)stats.resultsFetched=(stats.resultsFetched||0)+1;}catch{ev=null;}
+     }
+     evidence.set(r.ticker,ev);
+    }
     if(!evidence.get(r.ticker))continue;
     const ok=await rpc('scalper_paper_settle_v198',{p_symbol:r.symbol,p_strategy:r.strategy,p_ticker:r.ticker});
     if(ok===true)stats.settled++;else if(ok!==false)throw Error('Invalid settlement receipt');

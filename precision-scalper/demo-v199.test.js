@@ -151,3 +151,14 @@ test('reconcile: interrupted RESERVED rows are found by client id; one failing r
   assert.match(patches[0][0], /KXETH15M-B/); assert.equal(patches[0][1].status, 'FILLED'); assert.equal(patches[0][1].demo_order_id, 'ob');
   assert.equal(m.status().errors, 1);
 });
+
+test('every mirrored entry logs one DEMO_MIRROR line with the outcome', async () => {
+  for (const [opts, outcome] of [[{}, 'FILLED'], [{ demoQuote: { reason: 'BOOK_NOT_SYNCED' } }, 'DEMO_BOOK_NOT_SYNCED']]) {
+    const h = mirrorHarness(opts); const lines = [];
+    const m = createDemoMirror({ enabled: true, trader: { placeIoc: async () => ({ order: { orderId: 'o1', status: 'executed', filled: 5, cost: 4.4, fees: .05 }, ackMs: 70, sentAt: h.entry.observedAt + 10 }), status: () => ({}) },
+      demoFeed: { track() {}, quote: () => opts.demoQuote ?? { quote: { asks: [[0.88, 10]], bestAsk: .88, ageMs: 200 } }, status: () => ({}) }, now: () => h.entry.observedAt + 30,
+      rpc: async () => 'RESERVED', db: async () => null, log: l => lines.push(l) });
+    await m.onEntry(h.entry);
+    assert.equal(lines.length, 1); const j = JSON.parse(lines[0].slice(12)); assert.equal(j.outcome, outcome); assert.equal(j.limit, .9);
+  }
+});
