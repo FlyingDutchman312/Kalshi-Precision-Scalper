@@ -66,10 +66,18 @@ function createMultiWorker({enabled=false,diagnosticsOnly=false,rpc,db,durable,n
    const cutoff=new Date(now()-120000).toISOString();
    const rows=await db('?select=symbol,strategy,ticker,close_at,scalper_paper_settlements_v189!left(ticker)&scalper_paper_settlements_v189=is.null&close_at=lt.'+encodeURIComponent(cutoff)+'&order=close_at.asc,ticker.asc,strategy.asc&limit=24','GET',null,'scalper_paper_trades_v189');
    if(!Array.isArray(rows)||rows.length>24)throw Error('Invalid pending scope');
-   const evidence=new Map();
+   const evidence=new Map();let fetched=0;
    for(const r of rows){
     if(!assets.includes(r.symbol)||!Object.hasOwn(policies,r.strategy)||!new RegExp('^KX'+r.symbol+'15M-[A-Z0-9-]+$').test(r.ticker)||!Number.isFinite(Date.parse(r.close_at)))throw Error('Invalid pending identity');
-    if(!evidence.has(r.ticker))evidence.set(r.ticker,await durable.lookup(r.ticker));
+    if(!evidence.has(r.ticker)){
+     let ev=await durable.lookup(r.ticker);
+     // No stored official result 5 min after close: fetch it (one market per pass, shared rate-limited reader).
+     // Without this, a market no research collector settles would hold its portfolio's budget forever.
+     if(!ev&&fetched<1&&typeof durable.verify==='function'&&now()-Date.parse(r.close_at)>=300000){
+      fetched++;try{ev=await durable.verify(r.ticker,Date.parse(r.close_at));if(ev)stats.resultsFetched=(stats.resultsFetched||0)+1;}catch{ev=null;}
+     }
+     evidence.set(r.ticker,ev);
+    }
     // Reuse baseline and existing recovery evidence only; no extra provider reads.
     if(!evidence.get(r.ticker))continue;
     const ok=await rpc('scalper_paper_settle_v189',{p_symbol:r.symbol,p_strategy:r.strategy,p_ticker:r.ticker});

@@ -22,13 +22,14 @@ const eq = v => 'eq.' + encodeURIComponent(v);
 const round4 = v => (Number.isFinite(v) ? Math.round(v * 10000) / 10000 : null);
 const clip = s => (s == null ? null : String(s).slice(0, 300));
 
-function createDemoMirror({ enabled = false, trader, demoFeed, rpc, db, now = Date.now, config = {} }) {
+function createDemoMirror({ enabled = false, trader, demoFeed, rpc, db, now = Date.now, config = {}, log = console.log }) {
   const cfg = { ...DEFAULTS, ...config };
   const on = !!(enabled && trader && demoFeed);
   const st = { enabled: on, demoExchangeOnly: true, reserved: 0, sent: 0, filledOrders: 0, filledContracts: 0, requestedContracts: 0,
     rejected: 0, unknown: 0, settled: 0, errors: 0, reasons: {}, lastOrder: null };
   const ack = createStats(3600000), signalToSend = createStats(3600000), priceGap = createStats(86400000);
-  const note = r => { st.reasons[r] = (st.reasons[r] || 0) + 1; return false; };
+  let lastReason = null;
+  const note = r => { lastReason = r; st.reasons[r] = (st.reasons[r] || 0) + 1; return false; };
   const patch = (row, body) => db('?strategy=' + eq(row.strategy) + '&ticker=' + eq(row.ticker), 'PATCH', { ...body, updated_at: new Date(now()).toISOString() }, TABLE);
   let busy = false;
 
@@ -45,8 +46,16 @@ function createDemoMirror({ enabled = false, trader, demoFeed, rpc, db, now = Da
     return { status, exchange_status: o.status, filled_count: o.filled, fill_cost_dollars: round4(o.cost), fee_dollars: round4(o.fees), avg_fill_price: avg == null ? null : Math.round(avg * 1e6) / 1e6 };
   }
 
+  // One log line per mirrored paper entry (sent, or why not), readable from the service logs after restarts.
   async function onEntry(e) {
     if (!on) return false;
+    lastReason = null;
+    const sent = await onEntryInner(e);
+    try { const d = demoFeed.quote(e.ticker, e.side, now()); log('DEMO_MIRROR ' + JSON.stringify({ ticker: e.ticker, strategy: e.strategy, side: e.side, outcome: sent ? st.lastOrder?.status : lastReason,
+      limit: limitPrice(e.probability, e.edgeCents), prodAsk: e.quote?.bestAsk, demoAsk: d.quote?.bestAsk ?? null, demoBook: d.quote ? Math.round(d.quote.ageMs) + 'ms' : d.reason })); } catch {}
+    return sent;
+  }
+  async function onEntryInner(e) {
     try {
       demoFeed.track(e.ticker, e.closeAt);
       const d = demoFeed.quote(e.ticker, e.side, now());
