@@ -11,11 +11,11 @@ const decimal = (v, digits) => {
   return Number.isSafeInteger(n) ? n : null;
 };
 
-function buildIoc({ ticker, side, count, limit, clientOrderId }) {
+function buildIoc({ ticker, side, count, limit, clientOrderId, verification = false }) {
   const units = decimal(limit, 4);
   if (typeof ticker !== 'string' || !TICKER.test(ticker) || !['yes', 'no'].includes(side) ||
       !Number.isInteger(count) || count < 1 || count > 25 || typeof limit !== 'number' ||
-      !units || units >= 10000 || units % 100 || typeof clientOrderId !== 'string' ||
+      !units || units >= 10000 || (verification ? count !== 1 || units < 10 || units > 9990 : units % 100) || typeof clientOrderId !== 'string' ||
       !/^scalper199-[a-f0-9]{24}$/.test(clientOrderId)) throw Error('Invalid demo order');
   // Buy NO at a maximum of L by offering YES at a minimum of 1-L.
   return { ticker, client_order_id: clientOrderId, side: side === 'yes' ? 'bid' : 'ask',

@@ -52,12 +52,12 @@ function createDemoTrader({ signer, fetchImpl = fetch, now = Date.now, sleep = m
   }
   // Exactly one POST per call, never retried here. A thrown error after sending means the outcome is unknown.
   // `deadline` (epoch ms): if the order lane reaches it later than that, nothing is sent (error.notSent).
-  function placeIoc({ ticker, side, count, limit, clientOrderId, deadline, beforeSend }) {
+  function placeIoc({ ticker, side, count, limit, clientOrderId, deadline, beforeSend, verification = false }) {
     let body;
-    try { body = buildIoc({ ticker, side, count, limit, clientOrderId }); }
+    try { body = buildIoc({ ticker, side, count, limit, clientOrderId, verification }); }
     catch (e) { return Promise.reject(Object.assign(e, { notSent: true, definitelyRejected: true })); }
     return orderLane(async () => {
-      if (!Number.isSafeInteger(deadline) || now() >= deadline || (beforeSend && !beforeSend())) { st.notSent++; const e = Error('Demo order not sent: decision too old'); e.notSent = true; e.definitelyRejected = true; throw e; }
+      if (!Number.isSafeInteger(deadline) || now() >= deadline || (beforeSend && !(await beforeSend())) || now() >= deadline) { st.notSent++; const e = Error('Demo order not sent: decision too old'); e.notSent = true; e.definitelyRejected = true; throw e; }
       st.posts++; const sent = now();
       try { const data = await call('POST', CREATE, body); const ackMs = now() - sent; st.lastAckMs = ackMs; return { order: parseReceipt(data, body), ackMs, sentAt: sent }; }
       catch (e) { st.errors++; st.lastError = e.message; e.sentAt = sent; e.definitelyRejected = e.httpStatus >= 400 && e.httpStatus < 500 && ![408,409,425,429].includes(e.httpStatus); throw e; }
