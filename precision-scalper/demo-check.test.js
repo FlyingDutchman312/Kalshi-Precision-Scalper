@@ -31,7 +31,8 @@ function setup({stopAfterReserve=false,receipt='RESERVED'}={}){
      data={order_id:'o1',client_order_id:cid,fill_count:'1.00',remaining_count:'0.00'};
    }else{
      assert.ok(url.startsWith(DEMO_READ+'/'));
-     if(url.endsWith('/balance'))data={balance:10000};
+     if(url.endsWith('/balance?exchange_index=2&subaccount=0'))data={balance:10000};
+     if(url.endsWith('/markets/'+ticker))data={market:{ticker,status:'active',exchange_index:2,close_time:markets().BTC.close}};
      if(url.endsWith('/orders/o1'))data={order:{order_id:'o1',client_order_id:cid,ticker,outcome_side:'no',book_side:'ask',
        status:'executed',fill_count_fp:'1.00',remaining_count_fp:'0.00',initial_count_fp:'1.00'}};
      if(url.includes('/fills?'))data={fills:[{order_id:'o1',fill_id:'f1',ticker,book_side:'ask',outcome_side:'no',is_taker:true,

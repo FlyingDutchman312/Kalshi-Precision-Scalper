@@ -1,11 +1,11 @@
 'use strict';
-// Fixed demo hosts only. The event-market IOC is the only supported write.
+// Fixed demo hosts only. The one-time mock setup is separate from order placement.
 const { CREATE, buildIoc, parseReceipt, sumFills, decimal } = require('./demo-protocol-v2');
 const DEMO_READ = 'https://external-api-read.demo.kalshi.co/trade-api/v2';
 const DEMO_BASE = 'https://external-api.demo.kalshi.co/trade-api/v2';
 const num = v => (v === null || v === undefined || v === '' ? NaN : Number(v));
 const GET_PATHS = [/^\/portfolio\/orders\/[A-Za-z0-9-]{1,80}$/, /^\/portfolio\/orders\?ticker=KX[A-Z0-9-]+&limit=\d{1,3}$/,
-  /^\/portfolio\/fills\?order_id=[A-Za-z0-9-]{1,80}&limit=\d{1,4}$/, /^\/markets\/KX[A-Z0-9-]+$/, /^\/portfolio\/balance$/];
+  /^\/portfolio\/fills\?order_id=[A-Za-z0-9-]{1,80}&limit=\d{1,4}$/, /^\/markets\/KX[A-Z0-9-]+$/, /^\/portfolio\/balance(?:\?exchange_index=[02]&subaccount=0)?$/];
 
 // Normalise an order object from either response shape.
 function readOrder(o) {
@@ -69,7 +69,20 @@ function createDemoTrader({ signer, fetchImpl = fetch, now = Date.now, sleep = m
     ordersForTicker: t => get('/portfolio/orders?ticker=' + t + '&limit=100').then(d => completePage(d, 'orders').map(readOrder).filter(Boolean)),
     fills: (id, expected) => get('/portfolio/fills?order_id=' + id + '&limit=100').then(d => sumFills(completePage(d, 'fills'), id, expected)),
     market: t => get('/markets/' + t).then(d => d?.market ?? null),
-    balance: () => get('/portfolio/balance'),
+    balance: shard => get('/portfolio/balance'+(shard===undefined?'':'?exchange_index='+shard+'&subaccount=0')),
+    // No variable server, amount, account or shard. Mock Predictions primary only.
+    async prepareMockShard(id){
+      if(typeof id!=='string'||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id))throw Error('MOCK_SETUP_ID');
+      const response=await fetchImpl(DEMO_BASE+'/portfolio/intra_exchange_instance_transfer',{
+        method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),
+        headers:{'Content-Type':'application/json',...signer.mockSetupHeaders()},
+        body:JSON.stringify({source:'event_contract',destination:'event_contract',source_exchange_shard:0,
+          destination_exchange_shard:2,source_subaccount:0,destination_subaccount:0,amount:10300,client_transfer_id:id})
+      });
+      const data=await response.json().catch(()=>null);
+      if(!response.ok||typeof data?.transfer_id!=='string'||!data.transfer_id)
+        throw Error('MOCK_SETUP_HTTP_'+response.status+'_'+(String(data?.error?.code||'').match(/^[a-z_]{1,50}$/)?.[0]||'UNKNOWN'));
+    },
     status: () => ({ ...st, host: DEMO_BASE, readHost: DEMO_READ }),
   };
 }

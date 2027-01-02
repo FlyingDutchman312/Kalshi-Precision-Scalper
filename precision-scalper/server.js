@@ -75,7 +75,7 @@ const demoMirror199=require('./demo-mirror-v199').createDemoMirror({enabled:demo
  trader:demoOn199?require('./kalshi-demo-trader').createDemoTrader({signer:demoAuth199.signer}):null,
  demoFeed:demoOn199?require('./kalshi-ws').createBookFeed({url:require('./kalshi-ws').DEMO_URL,signer:demoAuth199.signer,label:'demo'}):null,
  prod:bookFeed198,markets:()=>state.markets,
- readControl:async()=>{const rows=await db('?select=stopped,verify_until&id=eq.1&limit=1','GET',null,'scalper_demo_control_v199');return rows?.[0];},
+ readControl:async()=>{const rows=await db('?select=stopped,verify_until,mock_setup_id&id=eq.1&limit=1','GET',null,'scalper_demo_control_v199');return rows?.[0];},
  rpc:paperRpc,db,config:{contracts:Math.min(25,Math.max(1,Number(process.env.SCALPER_DEMO_CONTRACTS)||5))}});
 // Accepted live-book entries are mirrored to the demo exchange (no-op when the mirror is off).
 const liveEntry198=e=>{void demoMirror199.onEntry(e);};

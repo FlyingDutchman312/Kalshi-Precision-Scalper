@@ -90,7 +90,7 @@ function createDemoMirror({ enabled = false, trader, demoFeed, rpc, db, readCont
         beforeSend: async () => {
           if (readControl) {
             const c = await readControl().catch(() => null);
-            if (c?.stopped !== false || (check && !armed(c,now()))) return false;
+            if (c?.stopped !== false || (check && (!armed(c,now()) || Date.parse(c.verify_until)!==expires))) return false;
           }
           const fresh = demoFeed.quote(e.ticker,e.side,now()).quote;
           return executable(fresh,limit) && (!check || fresh.asks[0][1]>=1);
@@ -194,7 +194,7 @@ function createDemoMirror({ enabled = false, trader, demoFeed, rpc, db, readCont
       demoBook: demoFeed?.status?.() ?? null, trader: trader?.status?.() ?? null, config: cfg };
   }
   const check = on && readControl && markets && prod ?
-    createCheck({readControl,markets,prod,demo:demoFeed,trader,submit:onEntryInner,now,log}) : null;
+    createCheck({db,readControl,markets,prod,demo:demoFeed,trader,submit:onEntryInner,now,log}) : null;
   return { track, onEntry, refresh, status, verifyTick: () => check?.tick() };
 }
 module.exports = { createDemoMirror, limitPrice, clientId, DEFAULTS };

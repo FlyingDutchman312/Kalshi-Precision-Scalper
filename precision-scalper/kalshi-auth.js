@@ -33,6 +33,8 @@ function makeSigner(env,{now=Date.now,readFile=p=>fs.readFileSync(p,'utf8')}={},
     if(method!=='GET' && !(method==='POST' && path===require('./demo-protocol-v2').CREATE))throw Error('Unsupported demo request');
     return sign(method,PREFIX+path);
   };
+  // Only on the isolated demo signer. The normal request signer still rejects this endpoint.
+  if(demo)signer.mockSetupHeaders=()=>sign('POST',PREFIX+'/portfolio/intra_exchange_instance_transfer');
   return {error:null,signer};
 }
 function createSigner(env=process.env,opts={}){return makeSigner(env,opts,false);}
