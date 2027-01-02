@@ -5,8 +5,7 @@ const allowed=['precision_scalper_observations','precision_scalper_probability_v
 const tickerOK=t=>typeof t==='string'&&/^KX(?:BTC|ETH|SOL|XRP|BNB|DOGE)15M-[A-Z0-9-]+$/.test(t);
 const sides=['yes','no'];
 const iso=t=>new Date(t).toISOString();
-const BASE='https://external-api.kalshi.com/trade-api/v2';
-function validSource(url,t){return url===BASE+'/markets/'+t||url===BASE+'/historical/markets/'+t;}
+const {READ_BASE:BASE,validSource}=require('./read-origin');
 function validate(m,t,close,now,source=BASE+'/markets/'+t){
  if(!tickerOK(t)||!validSource(source,t)||m?.ticker!==t||m.status!=='finalized'||!sides.includes(m.result)||!Number.isFinite(close)||Date.parse(m.close_time)!==close||!Number.isFinite(Date.parse(m.settlement_ts))||Date.parse(m.settlement_ts)<close||Date.parse(m.settlement_ts)>now)return null;
  return {ticker:t,close_at:iso(close),result:m.result,official_settlement_at:iso(Date.parse(m.settlement_ts)),checked_at:iso(now),source_url:source};

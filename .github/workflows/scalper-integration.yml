@@ -1,0 +1,41 @@
+name: Precision Scalper PostgreSQL integration
+on:
+  pull_request:
+    paths:
+      - 'precision-scalper/sql/**'
+      - '.github/workflows/scalper-integration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [v189-paper-ledger-test, v198-live-book-paper-test, v199-demo-orders-test, v1913-isolated-test]
+    services:
+      postgres:
+        image: postgres:17.11
+        env:
+          POSTGRES_PASSWORD: ephemeral-fixture
+          POSTGRES_DB: scalper_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d scalper_fixture"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run isolated PostgreSQL tests
+        env:
+          PGHOST: localhost
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: ephemeral-fixture
+          PGDATABASE: scalper_fixture
+          SUITE: ${{ matrix.suite }}
+        run: psql -X -v ON_ERROR_STOP=1 -f "precision-scalper/sql/$SUITE.sql"

@@ -5,7 +5,7 @@ function createKalshiReader({fetchImpl=fetch, now=Date.now,
   sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)), random=Math.random,
   intervalMs=1000, maxIntervalMs=8000, backoffBaseMs=10000, backoffMaxMs=120000, coordinatedPacing=false,
   signer=null, signerError=null, signedPacing={}}={}) {
-  const base='https://external-api.kalshi.com/trade-api/v2';
+  const {READ_BASE:base}=require('./read-origin');
   // Signed requests may run on a faster pace. If Kalshi rejects the key, drop back to the unsigned pace for good.
   const unsignedPacing={intervalMs,maxIntervalMs,backoffBaseMs,backoffMaxMs};
   let authError=signerError;
