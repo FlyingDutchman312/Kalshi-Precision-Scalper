@@ -82,3 +82,34 @@ do $$begin
 end $$;
 reset role;
 \echo SCALPER_MIGRATION_AND_PROBE_TESTS_OK
+
+-- Prior definitive shard rejection, recorded before the migration.
+update public.scalper_demo_control_v199 set verify_until=null;
+update public.scalper_demo_orders_v199 set status='REJECTED',error='Kalshi demo HTTP 404 insufficient_shard_balance',
+ verified_fill_count=null,verified_at=null where strategy='verification';
+set role paper_migration_actor;
+\ir v1914-shard-check.sql
+reset role;
+do $$begin
+ if (select count(*) from public.scalper_demo_orders_v199 where retired_check)<>1 then raise exception 'History'; end if;
+ if public.fixture_check(1,'KXBTC15M-FRESH')<>'VERIFY_BLOCKED' then raise exception 'No permit'; end if;
+ update public.scalper_demo_control_v199 set verify_until=clock_timestamp()+interval '3 minutes';
+end $$;
+set role service_role;
+do $$declare i uuid:=gen_random_uuid(); j uuid:=gen_random_uuid();
+begin
+ insert into public.scalper_demo_claim_v1914(id,setup_id,claim_id) values(1,i,j) on conflict do nothing;
+ insert into public.scalper_demo_claim_v1914(id,setup_id,claim_id) values(1,i,gen_random_uuid()) on conflict do nothing;
+ if (select claim_id from public.scalper_demo_claim_v1914 where id=1)<>j then raise exception 'Claim replaced'; end if;
+ begin
+  update public.scalper_demo_orders_v199 set retired_check=false;
+  raise exception 'Worker can release reservation';
+ exception when insufficient_privilege then null; end;
+ if public.fixture_check(1,'KXBTC15M-TEST')<>'DUPLICATE' then raise exception 'Reused old market'; end if;
+ if public.scalper_demo_reserve_v199('verification','BTC','KXBTC15M-FRESH','yes',null,null,clock_timestamp(),clock_timestamp()+interval '90 seconds',
+ '{"bestAsk":0.5,"ageMs":10,"levels":[[0.5,1]]}','{"bestAsk":0.999,"ageMs":10,"levels":[[0.999,2]]}',.999,1,'scalper199-000000000000000000000002')<>'RESERVED' then raise exception 'Missing replacement'; end if;
+ update public.scalper_demo_orders_v199 set status='REJECTED',error='Kalshi demo HTTP 404 insufficient_shard_balance' where not retired_check;
+ if public.fixture_check(1,'KXBTC15M-EXTRA')<>'DUPLICATE' then raise exception 'Third attempt'; end if;
+end $$;
+reset role;
+\echo SCALPER_SHARD_RECOVERY_OK

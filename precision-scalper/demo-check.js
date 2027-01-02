@@ -28,8 +28,8 @@ function fresh(q,ticker,side,source) {
     Number.isFinite(q.ageMs) && q.ageMs>=0 && q.ageMs<=500 && Number.isFinite(q.bestAsk) &&
     q.bestAsk>0 && q.bestAsk<1 && q.asks?.[0]?.[0]===q.bestAsk && q.asks[0][1]>0;
 }
-function createCheck({readControl,markets,prod,demo,trader,submit,now,log}) {
-  let next=0,expires=0,finished=false,busy=false,report=0;
+function createCheck({db,readControl,markets,prod,demo,trader,submit,now,log}) {
+  let eligible=new Set(),next=0,expires=0,finished=false,busy=false,report=0;
   async function tick(){
     if(finished||busy||now()<next)return;
     busy=true;
@@ -39,8 +39,7 @@ function createCheck({readControl,markets,prod,demo,trader,submit,now,log}) {
         const c=await readControl();
         if(!armed(c,now()))return;
         // Authenticated demo read before the one-use reservation. Never log account details.
-        const balance=await trader.balance();
-        if(!Number.isSafeInteger(balance?.balance)||balance.balance<103)throw Error('DEMO_BALANCE_CHECK');
+        eligible=await require('./demo-shard').preflight({db,readControl,trader,now,until:Date.parse(c.verify_until),log},c,markets());
         expires=Date.parse(c.verify_until);
         // Use existing rate-limited book probes for the short verification window.
         demo.prioritizeUntil?.(expires);
@@ -49,7 +48,9 @@ function createCheck({readControl,markets,prod,demo,trader,submit,now,log}) {
       }
       if(now()>=expires)return;
       next=now()+500;
-      const e=selectOffer(markets(),prod,demo,now());
+      const live=Object.fromEntries(Object.entries(markets()).filter(([,m])=>eligible.has(m?.ticker)));
+      if(!Object.keys(live).length){expires=0;return;}
+      const e=selectOffer(live,prod,demo,now());
       if(!e){
         if(now()>=report){log('DEMO_VERIFY WAITING_FOR_FRESH_MATCHED_BOOKS');report=now()+30000;}
         return;
@@ -63,7 +64,7 @@ function createCheck({readControl,markets,prod,demo,trader,submit,now,log}) {
       log('DEMO_VERIFY '+reason);
     } catch(err) {
       next=now()+30000;
-      log('DEMO_VERIFY '+(String(err?.message).match(/^Kalshi demo HTTP \d{3}|^DEMO_BALANCE_CHECK/)?.[0]||'CHECK_FAILED'));
+      log('DEMO_VERIFY '+(String(err?.message).match(/^Kalshi demo HTTP \d{3}|^PREFLIGHT_[A-Z_]+|^MOCK_SETUP_[A-Z_0-9]+/)?.[0]||'CHECK_FAILED'));
     } finally {busy=false;}
   }
   return {tick};
