@@ -74,10 +74,15 @@ const demoOn199=!!(demoAuth199.signer&&configured&&liveWorker198?.status().enabl
 const demoMirror199=require('./demo-mirror-v199').createDemoMirror({enabled:demoOn199,
  trader:demoOn199?require('./kalshi-demo-trader').createDemoTrader({signer:demoAuth199.signer}):null,
  demoFeed:demoOn199?require('./kalshi-ws').createBookFeed({url:require('./kalshi-ws').DEMO_URL,signer:demoAuth199.signer,label:'demo'}):null,
+ prod:bookFeed198,markets:()=>state.markets,
+ readControl:async()=>{const rows=await db('?select=stopped,verify_until&id=eq.1&limit=1','GET',null,'scalper_demo_control_v199');return rows?.[0];},
  rpc:paperRpc,db,config:{contracts:Math.min(25,Math.max(1,Number(process.env.SCALPER_DEMO_CONTRACTS)||5))}});
 // Accepted live-book entries are mirrored to the demo exchange (no-op when the mirror is off).
 const liveEntry198=e=>{void demoMirror199.onEntry(e);};
-if(demoOn199)setInterval(()=>{void demoMirror199.refresh();},5000);
+if(demoOn199){
+ setInterval(()=>{void demoMirror199.refresh();},5000);
+ setInterval(()=>{void demoMirror199.verifyTick();},500);
+}
 if(liveWorker198)setInterval(()=>{void liveWorker198.refresh();},60000);
 tradeFeed.start();setInterval(tradeFeed.watchdog,5000);quoteFeed.start();setInterval(()=>{quoteFeed.watchdog();for(const s of ['BNB','DOGE'])void quoteResearch(s);},2000);
 const spotSampler=createAssetSampler({readSpot,onTick:processSpot,onError(symbol,e){researchStatus(symbol,'SPOT OR MODEL ERROR');state.probability[symbol]={status:'PROXY UNAVAILABLE',error:e.message};}});

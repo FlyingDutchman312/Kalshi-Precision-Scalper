@@ -250,7 +250,7 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
         else if (since > unsyncedSnapshotMs && sub.sid != null && t - (s.lastProbeAt ?? 0) >= unsyncedSnapshotMs) confirm(ticker, t);
         continue;
       }
-      const hot = Number.isFinite(s.closeMs) && s.closeMs - t <= hotWindowS * 1000 && s.closeMs > t;
+      const hot = Number.isFinite(s.closeMs) && (s.closeMs - t <= hotWindowS * 1000 || t < verifyUntil) && s.closeMs > t;
       if (hot && t - (s.confirmedAt ?? 0) >= keepaliveMs && t - (s.lastProbeAt ?? 0) >= keepaliveMs) confirm(ticker, t);
     }
     for (const [id, c] of pendingCmd) if (t - c.at > 15000) pendingCmd.delete(id);
@@ -303,10 +303,14 @@ function createBookFeed({ url = PROD_URL, signer = null, WebSocketImpl = globalT
       trace: trace.slice(),
       limits: { maxAgeMs, maxLagMs, keepaliveMs, hotWindowS, requireExchangeTime, deadSocketMs, probeFailLimit, probeRetryMs, maxProbesPerSecond } };
   }
+  let verifyUntil = 0;
+  function prioritizeUntil(expiry) {
+    if (Number.isSafeInteger(expiry) && expiry > now() && expiry <= now()+900000) verifyUntil = expiry;
+  }
   function start() { stopped = false; if (!timer) timer = setTimer(tick, 250); connect(); }
   function stop() { stopped = true; if (timer) clearTimer(timer); timer = null; if (ws) { const w = ws; ws = null; st.connected = false; try { w.close(); } catch {} } }
   if (autoStart && signer) start();
-  return { track, untrack, quote, status, start, stop, tick, _onMessage: onMessage };
+  return { track, untrack, quote, status, start, stop, tick, prioritizeUntil, _onMessage: onMessage };
 }
 
 module.exports = { PROD_URL, DEMO_URL, createBookFeed, asksFrom, levelsFrom, deltaFrom, createStats, percentile };

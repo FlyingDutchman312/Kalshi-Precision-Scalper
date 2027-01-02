@@ -5,7 +5,7 @@ const crypto=require('node:crypto'),fs=require('node:fs');
 const PREFIX='/trade-api/v2';
 
 // Returns {signer, error}. Both null when nothing is configured. Error text never contains key material.
-function createSigner(env=process.env,{now=Date.now,readFile=p=>fs.readFileSync(p,'utf8'),allowWrites=false}={}){
+function makeSigner(env,{now=Date.now,readFile=p=>fs.readFileSync(p,'utf8')}={},demo=false){
   const id=(env.KALSHI_API_KEY_ID||'').trim();
   const inline=env.KALSHI_API_PRIVATE_KEY||'',file=env.KALSHI_API_PRIVATE_KEY_FILE||'';
   if(!id&&!inline&&!file)return {signer:null,error:null};
@@ -29,12 +29,16 @@ function createSigner(env=process.env,{now=Date.now,readFile=p=>fs.readFileSync(
     websocket(){return sign('GET','/trade-api/ws/v2');},
   };
   // Write signing exists only on the demo signer; the demo trader pins its own host. This module never sends anything.
-  if(allowWrites)signer.request=(method,path)=>{if(!['GET','POST','DELETE'].includes(method))throw Error('Unsupported method');return sign(method,PREFIX+path);};
+  if(demo)signer.request=(method,path)=>{
+    if(method!=='GET' && !(method==='POST' && path===require('./demo-protocol-v2').CREATE))throw Error('Unsupported demo request');
+    return sign(method,PREFIX+path);
+  };
   return {error:null,signer};
 }
+function createSigner(env=process.env,opts={}){return makeSigner(env,opts,false);}
 // Separate demo-exchange credentials. Production keys never load here, and demo keys never sign production reads.
 function createDemoSigner(env=process.env,opts={}){
-  return createSigner({KALSHI_API_KEY_ID:env.KALSHI_DEMO_API_KEY_ID,KALSHI_API_PRIVATE_KEY:env.KALSHI_DEMO_API_PRIVATE_KEY,
-    KALSHI_API_PRIVATE_KEY_FILE:env.KALSHI_DEMO_API_PRIVATE_KEY_FILE},{...opts,allowWrites:true});
+  return makeSigner({KALSHI_API_KEY_ID:env.KALSHI_DEMO_API_KEY_ID,KALSHI_API_PRIVATE_KEY:env.KALSHI_DEMO_API_PRIVATE_KEY,
+    KALSHI_API_PRIVATE_KEY_FILE:env.KALSHI_DEMO_API_PRIVATE_KEY_FILE},opts,true);
 }
 module.exports={createSigner,createDemoSigner};
